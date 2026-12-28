@@ -24,8 +24,8 @@ const VERTEX_SHADER = /* glsl */ `
     float waveX = sin(u * 9.0 - uTime * 7.5 + side * 1.4) * (0.018 + tailFactor * 0.045);
     float waveY = cos(u * 7.0 - uTime * 6.0 + side) * (0.012 + tailFactor * 0.03);
 
-    // Ultra-slender ribbon width that diffuses smoothly into the tail
-    float halfWidth = mix(0.032, 0.082, u);
+    // Whisper-thin ribbon width that diffuses smoothly into the tail
+    float halfWidth = mix(0.024, 0.062, u);
     float across = (uv.x - 0.5) * 2.0; // -1..1 across ribbon width
 
     vec3 displaced = vec3(
@@ -51,8 +51,8 @@ const FRAGMENT_SHADER = /* glsl */ `
     edgeFade = pow(max(edgeFade, 0.0), 1.35);
 
     // Smooth fade-in behind shoulders and soft dissolve in turbulent tail
-    float headFade = smoothstep(0.0, 0.14, u);
-    float tailFade = 1.0 - smoothstep(0.56, 1.0, u);
+    float headFade = smoothstep(0.0, 0.2, u);
+    float tailFade = 1.0 - smoothstep(0.5, 1.0, u);
 
     // Delicate backward-flowing airflow wisps
     float flow1 = 0.68 + 0.32 * sin(u * 16.0 - uTime * 11.5);
@@ -62,10 +62,10 @@ const FRAGMENT_SHADER = /* glsl */ `
     float tailBreak = mix(1.0, 0.55 + 0.45 * sin(u * 24.0 - uTime * 9.0), smoothstep(0.62, 0.95, u));
 
     float alpha = uOpacity * edgeFade * headFade * tailFade * flow1 * flow2 * tailBreak;
-    if (alpha < 0.001) discard;
+    if (alpha < 0.0008) discard;
 
-    // Soft pale air-gray tint that blends delicately with daylight air & asphalt
-    vec3 color = vec3(0.84, 0.89, 0.94);
+    // Soft airy gray-white tint blending subtly with daytime air & asphalt
+    vec3 color = vec3(0.82, 0.87, 0.92);
     gl_FragColor = vec4(color, alpha);
   }
 `;
@@ -127,6 +127,7 @@ export class WakeRibbonMesh {
         uTime: { value: Math.random() * 20 },
       },
       transparent: true,
+      blending: THREE.NormalBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -154,7 +155,7 @@ export class WakeRibbonMesh {
       this.currentLength += (targetLength - this.currentLength) * blend;
     }
 
-    if (this.currentOpacity < 0.004) {
+    if (this.currentOpacity < 0.0015) {
       this.mesh.visible = false;
       return;
     }

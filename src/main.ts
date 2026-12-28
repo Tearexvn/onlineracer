@@ -3,6 +3,7 @@ import { GameEngine } from './game/GameEngine';
 import { FirebaseSync } from './network/FirebaseSync';
 import { HudController } from './ui/HudController';
 import { MenuController } from './ui/MenuController';
+import { FullscreenController } from './ui/FullscreenController';
 import { AppScreenState, RaceConfig, RunnerProfile } from './types';
 
 class AppController {
@@ -11,6 +12,7 @@ class AppController {
   private readonly firebaseSync = new FirebaseSync();
   private readonly menu: MenuController;
   private readonly engine: GameEngine;
+  public readonly fullscreen = new FullscreenController();
 
   private appState: AppScreenState = 'MAIN_MENU';
   private activeProfile: RunnerProfile;

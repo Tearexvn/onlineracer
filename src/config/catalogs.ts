@@ -93,6 +93,7 @@ export const BOT_TOURNAMENTS: Record<BotTournamentId, BotTournamentSpec> = {
   },
 };
 
+// All 5 Bot tiers share uniform base fatigueResist = 1.0 (identical to Player — no hidden stamina buffs!)
 export const BOT_TIERS: Record<BotTierId, BotTierSpec> = {
   newbie: {
     id: 'newbie',
@@ -101,7 +102,7 @@ export const BOT_TIERS: Record<BotTierId, BotTierSpec> = {
     paceLabel: '6:30 – 7:30 /km',
     minSpeedMps: 1000 / 450, // 7:30 /km (~2.22 m/s)
     maxSpeedMps: 1000 / 390, // 6:30 /km (~2.56 m/s)
-    fatigueResist: 0.72,
+    fatigueResist: 1.0,
     iqMin: 15,
     iqMax: 55,
     badgeClass: 'bg-slate-200 text-slate-700 border-slate-400',
@@ -113,7 +114,7 @@ export const BOT_TIERS: Record<BotTierId, BotTierSpec> = {
     paceLabel: '5:30 – 6:25 /km',
     minSpeedMps: 1000 / 385, // 6:25 /km (~2.60 m/s)
     maxSpeedMps: 1000 / 330, // 5:30 /km (~3.03 m/s)
-    fatigueResist: 0.88,
+    fatigueResist: 1.0,
     iqMin: 30,
     iqMax: 70,
     badgeClass: 'bg-sky-100 text-sky-800 border-sky-400',
@@ -125,7 +126,7 @@ export const BOT_TIERS: Record<BotTierId, BotTierSpec> = {
     paceLabel: '4:30 – 5:25 /km',
     minSpeedMps: 1000 / 325, // 5:25 /km (~3.08 m/s)
     maxSpeedMps: 1000 / 270, // 4:30 /km (~3.70 m/s)
-    fatigueResist: 1.02,
+    fatigueResist: 1.0,
     iqMin: 45,
     iqMax: 85,
     badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-400',
@@ -137,7 +138,7 @@ export const BOT_TIERS: Record<BotTierId, BotTierSpec> = {
     paceLabel: '3:50 – 4:25 /km',
     minSpeedMps: 1000 / 265, // 4:25 /km (~3.77 m/s)
     maxSpeedMps: 1000 / 230, // 3:50 /km (~4.35 m/s)
-    fatigueResist: 1.2,
+    fatigueResist: 1.0,
     iqMin: 75,
     iqMax: 95,
     badgeClass: 'bg-orange-100 text-orange-800 border-orange-400',
@@ -149,7 +150,7 @@ export const BOT_TIERS: Record<BotTierId, BotTierSpec> = {
     paceLabel: '3:00 – 3:45 /km',
     minSpeedMps: 1000 / 225, // 3:45 /km (~4.44 m/s)
     maxSpeedMps: 1000 / 180, // 3:00 /km (~5.56 m/s)
-    fatigueResist: 1.42,
+    fatigueResist: 1.0,
     iqMin: 88,
     iqMax: 100,
     badgeClass: 'bg-rose-100 text-rose-800 border-rose-500',

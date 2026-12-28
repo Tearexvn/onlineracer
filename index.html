@@ -2,7 +2,7 @@
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>5K Pace Online — Đua Chạy Bộ 3D</title>
   </head>
   <body class="bg-sky-300 text-slate-900 overflow-hidden select-none antialiased w-screen h-dvh">
@@ -17,6 +17,56 @@
       class="hidden fixed top-3 left-3 z-40 px-2.5 py-0.5 rounded-md bg-slate-950/75 text-emerald-300 font-mono text-[11px] font-bold tabular-nums pointer-events-none"
     >
       FPS: --
+    </div>
+
+    <!-- Universal Subtle Fullscreen Toggle Icon (Top-Right, never overlaps HUD/Touch) -->
+    <button
+      id="btn-fullscreen-toggle"
+      type="button"
+      title="Toàn màn hình"
+      aria-label="Bật hoặc tắt toàn màn hình"
+      class="fixed top-2.5 right-3 z-35 w-8 h-8 rounded-full bg-slate-950/55 hover:bg-slate-950/80 border border-white/20 text-white/80 hover:text-white flex items-center justify-center cursor-pointer transition"
+    >
+      <svg id="fs-icon-expand" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+      </svg>
+      <svg id="fs-icon-compress" class="w-4 h-4 hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+      </svg>
+    </button>
+
+    <!-- Mobile-Only Fullscreen Prompt (Flat rgba scrim, zero backdrop-filter; hidden on Desktop) -->
+    <div
+      id="fullscreen-prompt"
+      class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-950/88 p-4"
+    >
+      <div class="poly-card rounded-3xl w-full max-w-sm p-5 text-center flex flex-col items-center gap-3.5">
+        <div class="w-11 h-11 rounded-2xl bg-orange-500 border-2 border-slate-900 shadow-[0_3px_0_#0f172a] flex items-center justify-center text-white">
+          <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.3">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+          </svg>
+        </div>
+        <h2 class="text-base font-black text-slate-900 tracking-tight">Trải nghiệm toàn màn hình</h2>
+        <p id="fullscreen-prompt-msg" class="text-xs font-semibold text-slate-600 leading-relaxed">
+          Mở toàn màn hình để ẩn thanh trình duyệt, giúp quan sát đường chạy 5km và mặt đồng hồ rõ nét hơn.
+        </p>
+        <div class="w-full flex flex-col gap-2 pt-1">
+          <button
+            id="btn-fs-enter"
+            type="button"
+            class="poly-btn-primary w-full py-2.5 rounded-2xl text-sm font-black cursor-pointer"
+          >
+            Mở toàn màn hình
+          </button>
+          <button
+            id="btn-fs-skip"
+            type="button"
+            class="w-full py-1.5 rounded-xl text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+          >
+            Bỏ qua
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- ========================================================= -->
@@ -151,7 +201,7 @@
             </div>
           </div>
 
-          <div class="poly-card-soft rounded-full px-3 py-1 text-[11px] font-bold text-slate-600 hidden sm:block">
+          <div class="poly-card-soft rounded-full px-3 py-1 mr-10 text-[11px] font-bold text-slate-600 hidden sm:block">
             Kéo ngang để xoay 360°
           </div>
         </div>
@@ -444,8 +494,8 @@
         ></div>
       </div>
 
-      <!-- Top Right: Minimal Micro-Tags -->
-      <div class="absolute top-3 right-3.5 flex items-center gap-1.5 text-[11px] font-medium text-white/85">
+      <!-- Top Right: Minimal Micro-Tags (shifted left of corner Fullscreen toggle icon) -->
+      <div class="absolute top-3 right-13 flex items-center gap-1.5 text-[11px] font-medium text-white/85">
         <span
           id="hud-hydrated-badge"
           class="hidden items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950/70 text-sky-300 tabular-nums"
@@ -472,6 +522,10 @@
         <div class="mt-1 text-xs uppercase tracking-[0.2em] text-white/90 font-bold watch-shadow">
           Chuẩn bị xuất phát
         </div>
+        <div
+          id="hud-countdown-scale"
+          class="hidden mt-2 inline-block px-3.5 py-1 rounded-full bg-slate-950/70 text-[11px] font-bold text-sky-200 tracking-wide"
+        ></div>
       </div>
 
       <!-- Lower Center: Compact Aid Station Warning (<200m) & Timing Prompt -->
@@ -486,17 +540,17 @@
 
         <div
           id="hud-water-prompt"
-          class="hidden flex-col items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-slate-950/85 min-w-[230px] sm:min-w-[265px]"
+          class="hidden flex-col items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-slate-950/85 min-w-[235px] sm:min-w-[270px] transition-opacity duration-150"
         >
           <div class="flex items-center justify-between w-full text-[11px]">
-            <span class="font-semibold text-white/80 uppercase tracking-wider">Tiếp nước</span>
-            <span class="font-bold text-white">[SPACE] Lấy nước</span>
+            <span id="water-table-label" class="font-semibold text-white/85 uppercase tracking-wider">Bàn 1/4</span>
+            <span id="water-action-label" class="font-bold text-white">[SPACE] Lấy nước</span>
           </div>
           <div class="relative w-full h-3 rounded-full bg-white/15 overflow-hidden">
             <div
               id="water-sweet-zone"
-              class="absolute top-0 bottom-0 bg-emerald-400/85"
-              style="left: 38%; width: 24%;"
+              class="absolute top-0 bottom-0 bg-emerald-400/85 transition-[left,width] duration-150"
+              style="left: 39%; width: 22%;"
             ></div>
             <div
               id="water-cursor"
@@ -507,63 +561,65 @@
         </div>
       </div>
 
-      <!-- Bottom Left: Round AMOLED GPS Running Watch (No Brand / No Logo) -->
+      <!-- Bottom Left: Round AMOLED GPS Running Watch (3-Tier Red Crosshair + Bottom 5-Zone HR Arc, No Logo) -->
       <div
         id="watch-hud"
-        class="watch-shell absolute bottom-3.5 left-3.5 sm:bottom-5 sm:left-5 overflow-hidden flex flex-col items-center justify-center"
+        class="watch-shell absolute bottom-3 left-3 sm:bottom-5 sm:left-5 overflow-hidden flex flex-col items-center justify-center"
       >
-        <!-- Top Curved 5-Zone HR Arc (Lightweight SVG) -->
+        <!-- Bottom Curved 5-Zone HR Arc (Lightweight SVG along bottom rim) -->
         <svg viewBox="0 0 200 200" class="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true">
           <!-- Zone 1: Gray (< 60%) -->
-          <path id="watch-arc-z1" d="M 26.2 50.2 A 89 89 0 0 1 48.2 27.6" fill="none" stroke="#94a3b8" stroke-width="8" stroke-linecap="butt" opacity="0.4" />
-          <!-- Zone 2: Blue (60-70%) -->
-          <path id="watch-arc-z2" d="M 51.4 25.4 A 89 89 0 0 1 80.4 13.2" fill="none" stroke="#38bdf8" stroke-width="8" stroke-linecap="butt" opacity="0.4" />
+          <path id="watch-arc-z1" d="M 26.2 149.8 A 89 89 0 0 0 48.2 172.4" fill="none" stroke="#94a3b8" stroke-width="6.5" stroke-linecap="butt" opacity="0.28" />
+          <!-- Zone 2: Cyan/Blue (60-70%) -->
+          <path id="watch-arc-z2" d="M 51.4 174.6 A 89 89 0 0 0 80.4 186.8" fill="none" stroke="#38bdf8" stroke-width="6.5" stroke-linecap="butt" opacity="0.28" />
           <!-- Zone 3: Green (70-80%) -->
-          <path id="watch-arc-z3" d="M 84.2 12.4 A 89 89 0 0 1 115.8 12.4" fill="none" stroke="#22c55e" stroke-width="8" stroke-linecap="butt" opacity="0.4" />
+          <path id="watch-arc-z3" d="M 84.2 187.6 A 89 89 0 0 0 115.8 187.6" fill="none" stroke="#22c55e" stroke-width="6.5" stroke-linecap="butt" opacity="0.28" />
           <!-- Zone 4: Orange (80-90%) -->
-          <path id="watch-arc-z4" d="M 119.6 13.2 A 89 89 0 0 1 148.6 25.4" fill="none" stroke="#f97316" stroke-width="8" stroke-linecap="butt" opacity="0.4" />
+          <path id="watch-arc-z4" d="M 119.6 186.8 A 89 89 0 0 0 148.6 174.6" fill="none" stroke="#f97316" stroke-width="6.5" stroke-linecap="butt" opacity="0.28" />
           <!-- Zone 5: Red (> 90%) -->
-          <path id="watch-arc-z5" d="M 151.8 27.6 A 89 89 0 0 1 173.8 50.2" fill="none" stroke="#ef4444" stroke-width="8" stroke-linecap="butt" opacity="0.4" />
+          <path id="watch-arc-z5" d="M 151.8 172.4 A 89 89 0 0 0 173.8 149.8" fill="none" stroke="#ef4444" stroke-width="6.5" stroke-linecap="butt" opacity="0.28" />
 
-          <!-- Sliding White Pointer Marker along Upper Arc -->
-          <g id="watch-hr-marker" transform="rotate(-50 100 100)">
-            <polygon points="100,19 95.5,11.5 104.5,11.5" fill="#ffffff" />
-            <circle cx="100" cy="11" r="3.4" fill="#ffffff" stroke="#000000" stroke-width="1.2" />
+          <!-- Sliding White Indicator along Bottom Arc -->
+          <g id="watch-hr-marker" transform="rotate(50 100 100)">
+            <circle cx="100" cy="189" r="4.2" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
           </g>
         </svg>
 
-        <!-- Data Screen Fields (Distance -> Hero Pace -> Time | Heart Rate) -->
-        <div class="relative z-10 w-full h-full flex flex-col items-center justify-between pt-[17%] pb-[13%] px-[10%] tabular-nums">
-          <!-- Field 1: Distance -->
-          <div class="flex items-baseline justify-center gap-1 leading-none">
-            <span id="hud-distance" class="text-sm sm:text-base font-extrabold text-white tracking-tight">0.00</span>
-            <span class="text-[8px] sm:text-[9px] font-bold text-white/50 uppercase">KM</span>
+        <!-- 3-Tier Data Screen (Top: Time | Middle: KM & Instant PACE | Bottom: Large HR) -->
+        <div class="relative z-10 w-full h-full flex flex-col items-center justify-between pt-[11%] pb-[15%] px-[7%] tabular-nums">
+          <!-- Tier 1 (Top): Elapsed Time -->
+          <div class="flex flex-col items-center justify-center leading-none">
+            <span class="text-[7px] sm:text-[8px] font-bold tracking-[0.14em] text-white/55 uppercase">THỜI GIAN</span>
+            <span id="hud-time" class="text-[20px] sm:text-[25px] font-black text-white tracking-tight leading-none mt-0.5">00:00</span>
           </div>
 
-          <div class="w-[82%] h-px bg-white/15"></div>
+          <!-- Red Horizontal Divider 1 -->
+          <div class="w-[88%] h-px bg-red-600/80"></div>
 
-          <!-- Field 2 (Hero Largest): Current Pace -->
-          <div class="flex flex-col items-center justify-center leading-none py-0.5">
-            <span id="hud-pace" class="text-[28px] sm:text-[36px] font-black text-white tracking-tight leading-none">--:--</span>
-            <span class="text-[8px] sm:text-[9px] font-bold text-white/45 tracking-widest uppercase mt-0.5">/KM</span>
+          <!-- Tier 2 (Middle): Distance (Left) | Instant Pace (Right) with Red Vertical Divider -->
+          <div class="w-[92%] grid grid-cols-2 items-center leading-none py-0.5">
+            <!-- Left Column: Distance (KM) -->
+            <div class="flex flex-col items-center justify-center pr-1 border-r border-red-600/80">
+              <span class="text-[7px] sm:text-[8px] font-bold tracking-[0.12em] text-white/55 uppercase">KM</span>
+              <span id="hud-distance" class="text-[18px] sm:text-[23px] font-black text-white tracking-tight leading-none mt-0.5">0.00</span>
+            </div>
+
+            <!-- Right Column: Instant Pace (/km) -->
+            <div class="flex flex-col items-center justify-center pl-1">
+              <span class="text-[7px] sm:text-[8px] font-bold tracking-[0.12em] text-white/55 uppercase">PACE</span>
+              <span id="hud-pace" class="text-[18px] sm:text-[23px] font-black text-white tracking-tight leading-none mt-0.5">--:--</span>
+            </div>
           </div>
 
-          <div class="w-[82%] h-px bg-white/15"></div>
+          <!-- Red Horizontal Divider 2 -->
+          <div class="w-[88%] h-px bg-red-600/80"></div>
 
-          <!-- Field 3 (Bottom Split): Elapsed Time | Heart Rate -->
-          <div class="w-[86%] grid grid-cols-2 items-center pt-0.5 leading-none">
-            <!-- Left: Elapsed Time -->
-            <div class="flex items-center justify-center pr-1.5 border-r border-white/15">
-              <span id="hud-time" class="text-xs sm:text-[14px] font-bold text-white/95 tracking-tight">00:00</span>
-            </div>
-
-            <!-- Right: Current Heart Rate + Zone-Colored Heart Icon -->
-            <div class="flex items-center justify-center gap-1 pl-1.5">
-              <svg id="watch-hr-icon" class="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 transition-colors duration-200" viewBox="0 0 24 24" fill="#94a3b8" aria-hidden="true">
-                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-              </svg>
-              <span id="hud-hr-val" class="text-xs sm:text-[14px] font-extrabold text-white tracking-tight">90</span>
-            </div>
+          <!-- Tier 3 (Bottom): Large Centered Heart Rate -->
+          <div class="flex items-center justify-center gap-1.5 leading-none pt-0.5">
+            <svg id="watch-hr-icon" class="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0 transition-colors duration-200" viewBox="0 0 24 24" fill="#94a3b8" aria-hidden="true">
+              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+            </svg>
+            <span id="hud-hr-val" class="text-[22px] sm:text-[27px] font-black text-white tracking-tight leading-none">90</span>
           </div>
         </div>
       </div>
@@ -618,7 +674,7 @@
       </div>
 
       <!-- Mobile Landscape Touch Controls (Positioned cleanly ABOVE watch & sensation HUD) -->
-      <div class="touch-only pointer-events-auto fixed inset-x-0 bottom-[calc(clamp(134px,34vh,178px)+22px)] px-4 items-end justify-between">
+      <div class="touch-only pointer-events-auto fixed inset-x-0 bottom-[calc(clamp(146px,36vh,184px)+20px)] px-4 items-end justify-between">
         <!-- Left Side: Steer Left / Right (Above Round Watch) -->
         <div class="flex items-center gap-2.5">
           <button
@@ -686,6 +742,7 @@
           <div>
             <div class="text-[10px] uppercase tracking-widest text-emerald-600 font-black">Hoàn thành 5.00 km</div>
             <h2 class="text-xl sm:text-2xl font-black text-slate-900">Kết quả cuộc đua</h2>
+            <div id="finish-race-meta" class="hidden text-[11px] font-extrabold text-slate-600 mt-0.5"></div>
           </div>
           <div class="text-right">
             <div class="text-[11px] font-bold text-slate-500">Thứ hạng</div>

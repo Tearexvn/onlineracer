@@ -1,11 +1,26 @@
+import {
+  AMATEUR_RACE_SCALE_CONFIG,
+  BALANCE_CONFIG,
+  DYNAMIC_PACK_AGGRESSION_CONFIG,
+  ELITE_PERSONALITY_CONFIG,
+  PACK_CONFIG,
+  resolvePlayerSustainablePaceSec,
+  SKILL_LOADOUT_CONFIG,
+} from '../config/balanceConfig';
 import { BOT_TIERS, BOT_TOURNAMENTS } from '../config/catalogs';
 import { RUNNER_MAX_X } from '../constants';
 import {
   AIRunnerState,
+  AmateurRaceScale,
+  BOT_INCIDENT_BAD_DAY,
   BotFlawId,
+  BotPackId,
+  BotPackRole,
   BotSkillId,
   BotTierId,
   BotTournamentId,
+  EliteEndgameStyle,
+  EliteSurgeResponse,
 } from '../types';
 import { clamp, lerp } from '../utils';
 
@@ -69,6 +84,23 @@ const SINGLET_COLORS = [
   0x7c3aed,
 ];
 
+const ALL_SIX_SKILLS: readonly BotSkillId[] = [
+  'negative_split',
+  'smart_kick',
+  'smart_drafting',
+  'composed_pacing',
+  'station_discipline',
+  'clean_overtake',
+];
+
+const TIER_RANK_DESC: readonly BotTierId[] = [
+  'elite',
+  'semi_pro',
+  'strong_amateur',
+  'amateur',
+  'newbie',
+];
+
 const FLAW_LABELS: Record<BotFlawId, string> = {
   early_blowup: 'Bung sức sớm',
   erratic_pacing: 'Pacing hỗn loạn',
@@ -92,6 +124,10 @@ export interface GeneratedField {
   playerStartX: number;
   playerStartDistanceM: number;
   playerStartRow: 1 | 2;
+  raceScale: AmateurRaceScale | null; // null for Pro Race
+  top1Tier: BotTierId;
+  top2Tier: BotTierId | null;
+  playerSustainablePaceSec: number;
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -101,6 +137,14 @@ function shuffle<T>(arr: T[]): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+}
+
+function rollAmateurScale(): AmateurRaceScale {
+  const w = AMATEUR_RACE_SCALE_CONFIG.scaleWeights;
+  const r = Math.random();
+  if (r < w.small) return 'small';
+  if (r < w.small + w.medium) return 'medium';
+  return 'large';
 }
 
 function rollTier(weights: Record<BotTierId, number>): BotTierId {
@@ -116,21 +160,21 @@ function rollTier(weights: Record<BotTierId, number>): BotTierId {
 
 function rollIQForTier(tier: BotTierId): number {
   const spec = BOT_TIERS[tier];
-  // Small 10% outlier chance for Newbie to be a smart high-IQ pacer (up to 76)
   if (tier === 'newbie' && Math.random() < 0.1) {
     return Math.round(lerp(58, 76, Math.random()));
   }
-  // Slightly center-weighted roll inside tier's IQ range
   const u = (Math.random() + Math.random()) * 0.5;
   return Math.round(lerp(spec.iqMin, spec.iqMax, u));
 }
 
 function rollTraitsAndSkills(
   tier: BotTierId,
-  iq: number
+  iq: number,
+  skillRateOverride?: number
 ): {
   flaws: BotFlawId[];
   skills: BotSkillId[];
+  hadBadDay: boolean;
   blowupPct: number;
   blowupEndM: number;
   erraticAmp: number;
@@ -139,79 +183,100 @@ function rollTraitsAndSkills(
   pacingNoise: number;
   traitSummary: string;
 } {
-  // Hard privilege rule: Semi-Pro & Elite are 100% immune to all 6 flaws and own all core skills
-  if (tier === 'semi_pro' || tier === 'elite') {
-    const skills: BotSkillId[] = [
-      'smart_drafting',
-      'composed_pacing',
-      'station_discipline',
-      'clean_overtake',
-      'smart_kick',
-    ];
-    const hasNegSplit = tier === 'elite' ? Math.random() < 0.85 : Math.random() < 0.65;
-    if (hasNegSplit) skills.push('negative_split');
+  const rates = SKILL_LOADOUT_CONFIG.ratesByTier[tier];
 
-    const summaryParts =
-      tier === 'elite'
-        ? [hasNegSplit ? 'Negative Split' : 'Pacing chuẩn xác', 'Núp gió', 'Nước rút sắc']
-        : [hasNegSplit ? 'Negative Split' : 'Cái đầu lạnh', 'Núp gió'];
+  // ---------------- SEMI-PRO & ELITE: 100% GUARANTEED FULL 6/6 SKILLS ----------------
+  if (tier === 'semi_pro' || tier === 'elite') {
+    const skills: BotSkillId[] = [...ALL_SIX_SKILLS];
+    const flaws: BotFlawId[] = [];
+
+    const badDayChance =
+      tier === 'elite' ? BALANCE_CONFIG.eliteBadDayChance : BALANCE_CONFIG.semiProBadDayChance;
+    const hadBadDay = Math.random() < badDayChance;
+
+    let blowupPct = 0;
+    let blowupEndM = 0;
+    let erraticAmp = 0;
+    let erraticFreq = 0;
+
+    if (hadBadDay) {
+      const roll = Math.random();
+      if (roll < 0.4) {
+        flaws.push('early_blowup');
+        blowupPct =
+          tier === 'elite' ? lerp(0.055, 0.085, Math.random()) : lerp(0.06, 0.1, Math.random());
+        blowupEndM = lerp(850, 1400, Math.random());
+      } else if (roll < 0.72) {
+        flaws.push('station_panic');
+      } else {
+        flaws.push('erratic_pacing');
+        erraticAmp =
+          tier === 'elite' ? lerp(0.045, 0.065, Math.random()) : lerp(0.05, 0.08, Math.random());
+        erraticFreq = lerp(0.05, 0.09, Math.random());
+      }
+    }
+
+    const negSplitPct = lerp(
+      SKILL_LOADOUT_CONFIG.negSplitEarlyConservPct,
+      SKILL_LOADOUT_CONFIG.negSplitLateBoostPct * 0.85,
+      Math.random()
+    );
 
     return {
-      flaws: [],
+      flaws,
       skills,
-      blowupPct: 0,
-      blowupEndM: 0,
-      erraticAmp: 0,
-      erraticFreq: 0,
-      negativeSplitPct: hasNegSplit ? lerp(0.025, 0.04, Math.random()) : 0,
-      pacingNoise: tier === 'elite' ? lerp(0.006, 0.013, Math.random()) : lerp(0.014, 0.024, Math.random()),
-      traitSummary: `IQ ${iq} • ${summaryParts.join(' • ')}`,
+      hadBadDay,
+      blowupPct,
+      blowupEndM,
+      erraticAmp,
+      erraticFreq,
+      negativeSplitPct: negSplitPct,
+      pacingNoise:
+        tier === 'elite' ? lerp(0.006, 0.013, Math.random()) : lerp(0.014, 0.024, Math.random()),
+      traitSummary: `IQ ${iq}`,
     };
   }
 
-  // Non-privileged tiers (newbie, amateur, strong_amateur): probabilities scale directly with IQ
-  const iqNorm = clamp(iq / 100, 0.1, 0.95); // higher = smarter
-  const lowFactor = 1 - iqNorm; // higher = more prone to mistakes
+  // ---------------- LOWER & MID TIERS: PROBABILISTIC SKILL LOADOUT ----------------
+  const iqNorm = clamp(iq / 100, 0.1, 0.95);
+  const lowFactor = 1 - iqNorm;
+
+  const skills: BotSkillId[] = [];
+  for (let i = 0; i < ALL_SIX_SKILLS.length; i++) {
+    const skillId = ALL_SIX_SKILLS[i];
+    const prob = skillRateOverride !== undefined ? skillRateOverride : rates[skillId];
+    if (Math.random() < prob) {
+      skills.push(skillId);
+    }
+  }
 
   const flaws: BotFlawId[] = [];
-  const skills: BotSkillId[] = [];
-
-  // Roll negative psychological flaws (probability increases when IQ is low)
-  if (Math.random() < lowFactor * 0.78) flaws.push('early_blowup');
-  if (Math.random() < lowFactor * 0.72) flaws.push('erratic_pacing');
-  if (Math.random() < lowFactor * 0.66) flaws.push('ego_surge');
-  if (Math.random() < lowFactor * 0.62) flaws.push('station_panic');
-  if (Math.random() < lowFactor * 0.68) flaws.push('mental_fade');
-  if (Math.random() < lowFactor * 0.75) flaws.push('wind_naive');
-
-  // Roll positive tactical skills (probability increases when IQ is high)
-  if (!flaws.includes('wind_naive') && Math.random() < Math.max(0.05, (iqNorm - 0.35) * 1.15)) {
-    skills.push('smart_drafting');
+  if (!skills.includes('composed_pacing') && Math.random() < lowFactor * 0.74) {
+    flaws.push('early_blowup');
   }
-  if (!flaws.includes('early_blowup') && !flaws.includes('ego_surge') && Math.random() < Math.max(0.05, (iqNorm - 0.4) * 1.1)) {
-    skills.push('composed_pacing');
+  if (!skills.includes('composed_pacing') && Math.random() < lowFactor * 0.72) {
+    flaws.push('erratic_pacing');
   }
-  if (!flaws.includes('station_panic') && Math.random() < Math.max(0.05, (iqNorm - 0.38) * 1.1)) {
-    skills.push('station_discipline');
+  if (!skills.includes('composed_pacing') && Math.random() < lowFactor * 0.65) {
+    flaws.push('ego_surge');
   }
-  if (!flaws.includes('early_blowup') && Math.random() < Math.max(0.04, (iqNorm - 0.45) * 1.0)) {
-    skills.push('negative_split');
+  if (!skills.includes('station_discipline') && Math.random() < lowFactor * 0.62) {
+    flaws.push('station_panic');
   }
-  if (!flaws.includes('wind_naive') && Math.random() < Math.max(0.06, (iqNorm - 0.35) * 1.1)) {
-    skills.push('clean_overtake');
+  if (skillRateOverride === undefined && Math.random() < lowFactor * 0.66) {
+    flaws.push('mental_fade');
   }
-  if (!flaws.includes('mental_fade') && Math.random() < Math.max(0.06, (iqNorm - 0.38) * 1.1)) {
-    skills.push('smart_kick');
+  if (!skills.includes('smart_drafting') && Math.random() < lowFactor * 0.72) {
+    flaws.push('wind_naive');
   }
 
-  // Magnitudes scale smoothly with IQ
   const blowupPct = flaws.includes('early_blowup')
-    ? clamp(lerp(0.08, 0.25, lowFactor) + (Math.random() - 0.5) * 0.03, 0.08, 0.25)
+    ? clamp(lerp(0.08, 0.24, lowFactor) + (Math.random() - 0.5) * 0.03, 0.08, 0.25)
     : 0;
   const blowupEndM = flaws.includes('early_blowup') ? lerp(650, 1450, Math.random()) : 0;
 
   const erraticAmp = flaws.includes('erratic_pacing')
-    ? clamp(lerp(0.04, 0.145, lowFactor), 0.04, 0.15)
+    ? clamp(lerp(0.045, 0.145, lowFactor), 0.04, 0.15)
     : 0;
   const erraticFreq = lerp(0.045, 0.11, Math.random());
 
@@ -219,41 +284,75 @@ function rollTraitsAndSkills(
     ? lerp(0.02, 0.038, Math.random())
     : 0;
 
-  const pacingNoise = lerp(0.022, 0.045, lowFactor);
+  const pacingNoise = skills.includes('composed_pacing')
+    ? lerp(0.015, 0.025, lowFactor)
+    : lerp(0.028, 0.052, lowFactor);
 
-  // Build concise human-readable trait summary for Finish Leaderboard inspection
-  const tags: string[] = [];
-  if (skills.length >= flaws.length && skills.length > 0) {
-    tags.push(...skills.slice(0, 2).map((s) => SKILL_LABELS[s]));
-  } else if (flaws.length > 0) {
-    tags.push(...flaws.slice(0, 2).map((f) => FLAW_LABELS[f]));
-  } else {
-    tags.push('Chạy tự nhiên');
+  const highlightTags: string[] = [];
+  if (flaws.length > 0) {
+    highlightTags.push(...flaws.slice(0, 2).map((f) => FLAW_LABELS[f]));
+  } else if (skills.length > 0) {
+    highlightTags.push(...skills.slice(0, 2).map((s) => SKILL_LABELS[s]));
   }
 
   return {
     flaws,
     skills,
+    hadBadDay: false,
     blowupPct,
     blowupEndM,
     erraticAmp,
     erraticFreq,
     negativeSplitPct,
     pacingNoise,
-    traitSummary: `IQ ${iq} • ${tags.join(' • ')}`,
+    traitSummary: highlightTags.length > 0 ? `IQ ${iq} • ${highlightTags.join(' • ')}` : `IQ ${iq}`,
   };
 }
 
+function getTop2AggressionRates(
+  top1: BotTierId,
+  top2: BotTierId
+): { leadChance: number; chaseChance: number } {
+  const table = DYNAMIC_PACK_AGGRESSION_CONFIG.top2StepUp;
+  if (top1 === 'elite' && top2 === 'semi_pro') return table.elite_semi_pro;
+  if (top1 === 'semi_pro' && top2 === 'strong_amateur') return table.semi_pro_strong_amateur;
+  if (top1 === 'strong_amateur' && top2 === 'amateur') return table.strong_amateur_amateur;
+  return table.fallback;
+}
+
+function assignTop1EndgamePersonality(bot: AIRunnerState, includeSurgeResponse: boolean): void {
+  const style: EliteEndgameStyle =
+    Math.random() < ELITE_PERSONALITY_CONFIG.longDriveChance ? 'long_drive' : 'kick_specialist';
+  bot.endgameStyle = style;
+  bot.eliteKickLaunchM =
+    style === 'long_drive'
+      ? ELITE_PERSONALITY_CONFIG.longDriveStartM
+      : Math.round(
+          lerp(
+            ELITE_PERSONALITY_CONFIG.kickSpecialistMinLaunchM,
+            ELITE_PERSONALITY_CONFIG.kickSpecialistMaxLaunchM,
+            Math.random()
+          )
+        );
+  if (includeSurgeResponse) {
+    const resp: EliteSurgeResponse =
+      Math.random() < ELITE_PERSONALITY_CONFIG.controllerChance ? 'controller' : 'patient';
+    bot.surgeResponse = resp;
+  }
+}
+
 /**
- * Generates a realistic tournament field of bots and places both Bots and Player
- * onto the starting grid according to official race start rules:
- * - Row 1 ALWAYS contains 100% of Elite bots + random fill from other tiers.
- * - Player is randomly placed in Row 1 (50%) or Row 2 (50%).
- * - Remaining rows mix the rest of the pack naturally.
+ * 4-Step Dynamic Race Field Generator:
+ * 1. Roll Amateur Race scale (Small / Medium / Large) while keeping 25–30 bots (Pro Race untouched: 15 bots).
+ * 2. Spawn bots strictly from scale probabilities (guarding against 100% Newbie field).
+ * 3. Scan actual bots to resolve `top1Tier`, `top2Tier`, and `playerSustainablePaceSec` (anchored ~4s/km below top1Tier).
+ * 4. Apply `Top-2 Tier Step-up` pack aggression (ZERO physiological buff for top2Tier!) and
+ *    boost 1–2 highest-IQ Strong Amateurs when `top1Tier === 'strong_amateur'`.
  */
 export function generateTournamentField(
   tournamentId: BotTournamentId,
-  remotePlayerCount = 0
+  remotePlayerCount = 0,
+  forcedScale?: AmateurRaceScale
 ): GeneratedField {
   const spec = BOT_TOURNAMENTS[tournamentId];
   const baseCount =
@@ -262,17 +361,56 @@ export function generateTournamentField(
       : spec.minBots + Math.floor(Math.random() * (spec.maxBots - spec.minBots + 1));
 
   const botCount = Math.max(8, baseCount - remotePlayerCount);
+
+  // ---------------- STEP 1: ROLL AMATEUR RACE SCALE (PRO RACE UNTOUCHED) ----------------
+  const raceScale: AmateurRaceScale | null =
+    tournamentId === 'amateur_race' ? (forcedScale ?? rollAmateurScale()) : null;
+  const tierWeights =
+    raceScale !== null
+      ? AMATEUR_RACE_SCALE_CONFIG.tierWeightsByScale[raceScale]
+      : spec.tierWeights;
+
+  // ---------------- STEP 2: ROLL TIERS & SPAWN BOTS ----------------
+  const rolledTiers: BotTierId[] = [];
+  for (let i = 0; i < botCount; i++) {
+    rolledTiers.push(rollTier(tierWeights));
+  }
+
+  // Prevent degenerate 100% Newbie field
+  if (!rolledTiers.some((t) => t !== 'newbie')) {
+    rolledTiers[0] = 'amateur';
+    if (rolledTiers.length > 1) rolledTiers[1] = 'amateur';
+  }
+
   const shuffledNames = shuffle(BOT_NAME_POOL);
   const bots: AIRunnerState[] = [];
 
   for (let i = 0; i < botCount; i++) {
-    const tier = rollTier(spec.tierWeights);
+    const tier = rolledTiers[i];
     const tierSpec = BOT_TIERS[tier];
     const iq = rollIQForTier(tier);
     const baseSpeedMps = lerp(tierSpec.minSpeedMps, tierSpec.maxSpeedMps, Math.random());
     const traits = rollTraitsAndSkills(tier, iq);
 
-    bots.push({
+    let eliteCruiseSpeedMps = baseSpeedMps;
+    if (tier === 'elite') {
+      const fastCeilingMps = 1000 / BALANCE_CONFIG.eliteCruiseMinPaceSec;
+      const slowCeilingMps = 1000 / BALANCE_CONFIG.eliteCruiseMaxPaceSec;
+      if (baseSpeedMps > slowCeilingMps) {
+        const eliteRankFrac = clamp(
+          (baseSpeedMps - slowCeilingMps) / (tierSpec.maxSpeedMps - slowCeilingMps),
+          0,
+          1
+        );
+        eliteCruiseSpeedMps = lerp(
+          slowCeilingMps,
+          fastCeilingMps,
+          eliteRankFrac * 0.85 + Math.random() * 0.15
+        );
+      }
+    }
+
+    const bot: AIRunnerState = {
       id: `bot-${i + 1}`,
       name: shuffledNames[i % shuffledNames.length],
       bibNumber: 101 + i,
@@ -292,7 +430,9 @@ export function generateTournamentField(
       tier,
       iq,
       baseSpeedMps,
-      fatigueResist: tierSpec.fatigueResist,
+      eliteCruiseSpeedMps,
+      hadBadDay: traits.hadBadDay,
+      fatigueResist: 1.0,
       flaws: traits.flaws,
       skills: traits.skills,
       traitSummary: traits.traitSummary,
@@ -307,24 +447,167 @@ export function generateTournamentField(
       stamina: 100,
       fatigue: 0,
       heartRate: 88 + Math.random() * 6,
+      driftBpm: 0,
+      zone5DurationSec: 0,
       bonked: false,
       hydratedTimer: 0,
-      handledStations: 0,
+      prevEffortSpeedMps: 0,
+      collisionSlowTimer: 0,
+      currentStationIdx: 0,
+      currentSubTableIdx: 0,
+      stationCompleted: false,
+      composureStacks: 0,
       missedStations: 0,
       aeroZone: 'normal',
 
+      initialPack: 'solo',
+      currentPack: 'solo',
+      packRole: 'none',
+      droppedFromLeadAtM: null,
+      packSlotIndex: 0,
+      firstHalfSplitTimeSec: null,
+      isTop2Challenger: false,
+      isSmallRaceContender: false,
+
       egoSurgeTimer: 0,
       egoSurgeBoost: 0,
+      baitCooldown: 0,
+      baitedTimer: 0,
+      baitedTargetSpeedMps: 0,
+      incidentFlags: traits.hadBadDay ? BOT_INCIDENT_BAD_DAY : 0,
       mentalFadeActive: false,
       recentPassesCount: 0,
       lastCheckedAheadIds: 0,
       stationBrakeTimer: 0,
       preferredX: 0,
-      decisionTimer: Math.random() * 0.16, // Staggered 6–7Hz tick across field
+      decisionTimer: Math.random() * 0.16,
       laneDecisionCooldown: 0.8 + Math.random() * 1.2,
-      desiredSpeedMps: baseSpeedMps,
+      desiredSpeedMps: eliteCruiseSpeedMps,
       noiseOffset: Math.random() * 100,
-    });
+    };
+
+    if (tier === 'elite') {
+      assignTop1EndgamePersonality(bot, true);
+    }
+
+    bots.push(bot);
+  }
+
+  // ---------------- STEP 3: DETECT ACTUAL `top1Tier` & `top2Tier` ----------------
+  const presentTiers: BotTierId[] = [];
+  for (let i = 0; i < TIER_RANK_DESC.length; i++) {
+    const t = TIER_RANK_DESC[i];
+    if (bots.some((b) => b.tier === t)) {
+      presentTiers.push(t);
+    }
+  }
+  const top1Tier: BotTierId = presentTiers[0] ?? 'amateur';
+  const top2Tier: BotTierId | null = presentTiers.length >= 2 ? presentTiers[1] : null;
+  const playerSustainablePaceSec = resolvePlayerSustainablePaceSec(top1Tier);
+
+  // ---------------- STEP 4A: SMALL-RACE STRONG AMATEUR CONTENDER BOOST (1–2 TOP IQ) ----------------
+  if (top1Tier === 'strong_amateur') {
+    const saList = bots
+      .filter((b) => b.tier === 'strong_amateur')
+      .sort((a, b) => b.iq - a.iq);
+    const boostCount = Math.min(
+      saList.length,
+      DYNAMIC_PACK_AGGRESSION_CONFIG.strongAmateurContenderMaxCount
+    );
+    for (let i = 0; i < boostCount; i++) {
+      const contender = saList[i];
+      const boosted = rollTraitsAndSkills(
+        'strong_amateur',
+        contender.iq,
+        DYNAMIC_PACK_AGGRESSION_CONFIG.strongAmateurContenderSkillRate
+      );
+      contender.isSmallRaceContender = true;
+      contender.skills = boosted.skills;
+      contender.flaws = boosted.flaws;
+      contender.blowupPct = boosted.blowupPct;
+      contender.blowupEndM = boosted.blowupEndM;
+      contender.erraticAmp = boosted.erraticAmp;
+      contender.erraticFreq = boosted.erraticFreq;
+      contender.negativeSplitPct = boosted.negativeSplitPct;
+      contender.pacingNoise = boosted.pacingNoise;
+      contender.traitSummary = boosted.traitSummary;
+      assignTop1EndgamePersonality(contender, false);
+    }
+  }
+
+  // ---------------- STEP 4B: TOP-2 TIER STEP-UP PACK ASSIGNMENT ----------------
+  const top1Bots = bots.filter((b) => b.tier === top1Tier);
+  let top1LeadAssigned = 0;
+
+  for (let i = 0; i < bots.length; i++) {
+    const b = bots[i];
+    let pack: BotPackId = 'solo';
+    let role: BotPackRole = 'none';
+
+    if (b.tier === top1Tier) {
+      if (top1Tier === 'elite' || top1Bots.length < 4 || b.isSmallRaceContender) {
+        pack = 'lead_pack';
+      } else {
+        // When >=4 non-Elite bots share top1Tier, keep majority in Lead Pack & a few in Chase Pack
+        const mustLead = top1LeadAssigned < 2;
+        pack =
+          mustLead || Math.random() < DYNAMIC_PACK_AGGRESSION_CONFIG.top1NonEliteLeadChanceWhenLarge
+            ? 'lead_pack'
+            : 'chase_pack';
+      }
+      if (pack === 'lead_pack') top1LeadAssigned++;
+
+      const pullChance =
+        top1Tier === 'elite'
+          ? PACK_CONFIG.pullerChanceElite
+          : top1Tier === 'semi_pro'
+            ? PACK_CONFIG.pullerChanceSemiPro
+            : 0.45;
+      role = Math.random() < pullChance ? 'puller' : 'drafter';
+
+      // Non-Elite top1Tier leaders in Lead Pack also get 1km endgame personality (`long_drive`/`kick_specialist`)
+      if (top1Tier !== 'elite' && pack === 'lead_pack' && !b.endgameStyle) {
+        assignTop1EndgamePersonality(b, false);
+      }
+    } else if (top2Tier !== null && b.tier === top2Tier) {
+      // Top-2 Tier Step-up aggression (ZERO physiological ceiling buff!)
+      const rates = getTop2AggressionRates(top1Tier, top2Tier);
+      const r = Math.random();
+      if (r < rates.leadChance) {
+        pack = 'lead_pack';
+        role = Math.random() < PACK_CONFIG.pullerChanceSemiPro ? 'puller' : 'drafter';
+        // Flag stepped-up challengers when vắng Elite (e.g. Strong Amateur -> Semi-Pro, Amateur -> Strong Amateur)
+        if (top1Tier !== 'elite') {
+          b.isTop2Challenger = true;
+        }
+      } else if (r < rates.leadChance + rates.chaseChance) {
+        pack = 'chase_pack';
+        role = Math.random() < 0.35 ? 'puller' : 'drafter';
+      } else {
+        pack = 'solo';
+        role = 'none';
+      }
+    } else {
+      // Top-3+ tiers: low pack ambition (Newbie stays Solo unless Newbie is top2Tier)
+      if (b.tier !== 'newbie') {
+        const r = Math.random();
+        if (r < DYNAMIC_PACK_AGGRESSION_CONFIG.lowerTierLeadChance) {
+          pack = 'lead_pack';
+          role = Math.random() < PACK_CONFIG.pullerChanceStrongAmateur ? 'puller' : 'drafter';
+        } else if (
+          r <
+          DYNAMIC_PACK_AGGRESSION_CONFIG.lowerTierLeadChance +
+            DYNAMIC_PACK_AGGRESSION_CONFIG.lowerTierChaseChance
+        ) {
+          pack = 'chase_pack';
+          role = 'drafter';
+        }
+      }
+    }
+
+    b.initialPack = pack;
+    b.currentPack = pack;
+    b.packRole = role;
   }
 
   // ---------------- STARTING GRID PLACEMENT ----------------
@@ -332,7 +615,16 @@ export function generateTournamentField(
   const elites = bots.filter((b) => b.tier === 'elite');
   const nonElites = shuffle(bots.filter((b) => b.tier !== 'elite'));
 
-  // Row 1 holds 100% of Elites + Player (if Row 1) + random non-Elite fill up to capacity
+  // Prioritize top1Tier & Lead Pack runners toward front rows
+  nonElites.sort((a, b) => {
+    const score = (bot: AIRunnerState) =>
+      (bot.tier === top1Tier ? 4 : 0) +
+      (bot.initialPack === 'lead_pack' ? 2 : bot.initialPack === 'chase_pack' ? 1 : 0);
+    const diff = score(b) - score(a);
+    if (diff !== 0) return diff;
+    return Math.random() - 0.5;
+  });
+
   const defaultCols = 6;
   const minRow1Needed = elites.length + (playerStartRow === 1 ? 1 : 0);
   const row1Capacity = Math.max(defaultCols, minRow1Needed);
@@ -341,7 +633,6 @@ export function generateTournamentField(
   const row1Bots: AIRunnerState[] = [...elites, ...nonElites.slice(0, row1NonEliteCount)];
   const remainingBots = nonElites.slice(row1NonEliteCount);
 
-  // Slightly bias faster runners toward earlier rows in Amateur Race while preserving authentic mixing
   const tierPriority: Record<BotTierId, number> = {
     elite: 5,
     semi_pro: 4,
@@ -350,12 +641,13 @@ export function generateTournamentField(
     newbie: 1,
   };
   remainingBots.sort((a, b) => {
-    const scoreA = tierPriority[a.tier] * 0.45 + Math.random() * 2.5;
-    const scoreB = tierPriority[b.tier] * 0.45 + Math.random() * 2.5;
+    const packBonusA = a.initialPack === 'lead_pack' ? 4 : a.initialPack === 'chase_pack' ? 2 : 0;
+    const packBonusB = b.initialPack === 'lead_pack' ? 4 : b.initialPack === 'chase_pack' ? 2 : 0;
+    const scoreA = packBonusA + tierPriority[a.tier] * 0.45 + Math.random() * 1.8;
+    const scoreB = packBonusB + tierPriority[b.tier] * 0.45 + Math.random() * 1.8;
     return scoreB - scoreA;
   });
 
-  // Helper to compute clean non-overlapping lateral X positions for a row of `count` slots
   const getRowXPositions = (count: number): number[] => {
     if (count <= 1) return [0];
     const maxSpan = Math.min(RUNNER_MAX_X - 0.25, 4.4);
@@ -365,7 +657,7 @@ export function generateTournamentField(
 
   let playerStartX = 0;
   let playerStartDistanceM = 0;
-  const ROW_DEPTH_M = 3.4; // ~0.95 world Z meters between consecutive rows (safe non-colliding gap)
+  const ROW_DEPTH_M = 3.4;
 
   // Place Row 1
   type SlotEntry = { isPlayer: true } | { isPlayer: false; bot: AIRunnerState };
@@ -397,7 +689,7 @@ export function generateTournamentField(
   }
 
   let cursor = 0;
-  let rowIndex = 1; // 1 => Row 2, 2 => Row 3, etc.
+  let rowIndex = 1;
   while (cursor < backSlots.length) {
     const slice = backSlots.slice(cursor, cursor + defaultCols);
     const xs = getRowXPositions(slice.length);
@@ -426,5 +718,9 @@ export function generateTournamentField(
     playerStartX,
     playerStartDistanceM,
     playerStartRow,
+    raceScale,
+    top1Tier,
+    top2Tier,
+    playerSustainablePaceSec,
   };
 }

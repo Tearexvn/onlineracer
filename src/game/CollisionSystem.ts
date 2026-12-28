@@ -5,7 +5,7 @@ import {
   COLLISION_SLOW_FACTOR,
   RUNNER_MAX_X,
 } from '../constants';
-import { RunnerState } from '../types';
+import { AIRunnerState, RunnerState } from '../types';
 import { clamp } from '../utils';
 
 export interface CollisionResult {
@@ -81,6 +81,10 @@ export class CollisionSystem {
             player.x = clamp(player.x + nudge * Math.min(1, realDt * 14), -RUNNER_MAX_X, RUNNER_MAX_X);
             if (other.isAI) {
               other.x = clamp(other.x - nudge * 0.5 * Math.min(1, realDt * 14), -RUNNER_MAX_X, RUNNER_MAX_X);
+              // Unified collision slowdown applies identically to Bots as well
+              if (!inStartGrace) {
+                (other as AIRunnerState).collisionSlowTimer = COLLISION_SLOW_DURATION;
+              }
             }
 
             totalPushX += nudge;
@@ -92,6 +96,14 @@ export class CollisionSystem {
           const sep = dirX * sepStrength * realDt;
           a.x = clamp(a.x + sep, -RUNNER_MAX_X, RUNNER_MAX_X);
           b.x = clamp(b.x - sep, -RUNNER_MAX_X, RUNNER_MAX_X);
+
+          // Hard Bot-vs-Bot body bump triggers identical brief slowdown -> natural re-acceleration cost
+          if (!inStartGrace && Math.abs(dx) < COLLISION_RADIUS_X * 0.6 && dm < COLLISION_RADIUS_M * 0.55) {
+            const botA = a as AIRunnerState;
+            const botB = b as AIRunnerState;
+            if (botA.collisionSlowTimer <= 0) botA.collisionSlowTimer = COLLISION_SLOW_DURATION * 0.75;
+            if (botB.collisionSlowTimer <= 0) botB.collisionSlowTimer = COLLISION_SLOW_DURATION * 0.75;
+          }
         }
       }
     }

@@ -74,6 +74,7 @@ export class PaceDriftController {
     sensationPaceBiasMps: number;
     driftVarianceMult: number;
     playerAdjustingPace: boolean;
+    maxSpeedMps?: number;
   }): PaceDriftOutput {
     const {
       realDt,
@@ -84,6 +85,7 @@ export class PaceDriftController {
       sensationPaceBiasMps,
       driftVarianceMult,
       playerAdjustingPace,
+      maxSpeedMps = MAX_BASE_SPEED_MPS,
     } = params;
 
     if (playerAdjustingPace) {
@@ -147,7 +149,7 @@ export class PaceDriftController {
     const effortTargetSpeedMps = clamp(
       baseTargetSpeedMps + totalDriftMps,
       MIN_SPEED_MPS,
-      MAX_BASE_SPEED_MPS
+      maxSpeedMps
     );
 
     // 4. Direct Aerodynamic Speed Coupling:

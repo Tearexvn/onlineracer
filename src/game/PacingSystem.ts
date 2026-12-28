@@ -1,13 +1,21 @@
 import {
+  AEROBIC_CRUISE_SPEED_MPS,
+  ELITE_SUSTAINABLE_SPEED_MPS,
+  PHYSIOLOGY_TIERS,
+  RECOVERY_PACE_SPEED_MPS,
+} from '../config/balanceConfig';
+import {
   HYDRATED_DURATION_REAL_S,
-  HYDRATED_FATIGUE_MULTIPLIER,
   HYDRATED_STAMINA_RESTORE,
-  MAX_BASE_SPEED_MPS,
-  MIN_SPEED_MPS,
-  RECOVERY_SPEED_MPS,
-  THRESHOLD_SPEED_MPS,
 } from '../constants';
+import { AeroZone } from '../types';
 import { clamp } from '../utils';
+import {
+  AbsolutePhysiologyState,
+  AbsolutePhysiologyStepResult,
+  getAbsoluteMaxAchievableSpeed,
+  stepAbsolutePhysiology,
+} from './AbsolutePhysiologyModel';
 
 export interface EffortInfo {
   label: string;
@@ -15,153 +23,146 @@ export interface EffortInfo {
   warning: string | null;
 }
 
+/**
+ * Player Pacing & Physiology facade backed by the shared `AbsolutePhysiologyModel`
+ * (100% identical Elite ceiling, Zone 5, turbulence, acceleration & dehydration rules as Bots).
+ */
 export class PacingSystem {
-  public stamina = 100; // 0..100
-  public fatigue = 0; // 0..100
-  public bonked = false;
-  public hydratedTimer = 0; // real seconds remaining
+  /** Dynamic sustainable Zone 4 pace (sec/km) anchored ~4s/km below the race's actual `top1Tier` */
+  public sustainablePaceSec: number = PHYSIOLOGY_TIERS.player.sustainablePaceSec;
 
-  public reset(): void {
-    this.stamina = 100;
-    this.fatigue = 0;
-    this.bonked = false;
-    this.hydratedTimer = 0;
+  public readonly phys: AbsolutePhysiologyState = {
+    stamina: 100,
+    fatigue: 0,
+    bonked: false,
+    hydratedTimer: 0,
+    heartRate: 90,
+    driftBpm: 0,
+    zone5DurationSec: 0,
+  };
+
+  private readonly stepOutScratch: AbsolutePhysiologyStepResult = {
+    targetHR: 90,
+    isRedlining: false,
+    zone5StaminaMult: 1,
+    zone5FatigueMult: 1,
+  };
+
+  public get stamina(): number {
+    return this.phys.stamina;
+  }
+  public set stamina(v: number) {
+    this.phys.stamina = v;
+  }
+
+  public get fatigue(): number {
+    return this.phys.fatigue;
+  }
+  public set fatigue(v: number) {
+    this.phys.fatigue = v;
+  }
+
+  public get bonked(): boolean {
+    return this.phys.bonked;
+  }
+  public set bonked(v: boolean) {
+    this.phys.bonked = v;
+  }
+
+  public get hydratedTimer(): number {
+    return this.phys.hydratedTimer;
+  }
+  public set hydratedTimer(v: number) {
+    this.phys.hydratedTimer = v;
+  }
+
+  public reset(sustainablePaceSec: number = PHYSIOLOGY_TIERS.player.sustainablePaceSec): void {
+    this.sustainablePaceSec = sustainablePaceSec;
+    this.phys.stamina = 100;
+    this.phys.fatigue = 0;
+    this.phys.bonked = false;
+    this.phys.hydratedTimer = 0;
+    this.phys.heartRate = 90;
+    this.phys.driftBpm = 0;
+    this.phys.zone5DurationSec = 0;
   }
 
   public applyWaterSuccess(): void {
-    this.stamina = clamp(this.stamina + HYDRATED_STAMINA_RESTORE, 0, 100);
-    if (this.stamina >= 12) {
-      this.bonked = false;
+    this.phys.stamina = clamp(this.phys.stamina + HYDRATED_STAMINA_RESTORE, 0, 100);
+    if (this.phys.stamina >= 12) {
+      this.phys.bonked = false;
     }
-    this.hydratedTimer = HYDRATED_DURATION_REAL_S;
+    this.phys.hydratedTimer = HYDRATED_DURATION_REAL_S;
   }
 
   /**
-   * Computes current maximum achievable speed based on stamina bonk & muscle fatigue.
+   * Computes current maximum achievable speed using the shared Elite ceiling model.
    */
   public getMaxAchievableSpeed(): number {
-    if (this.bonked) {
-      // Severely capped when out of stamina until recovered
-      return 3.05; // ~5:27 /km
-    }
-
-    let maxSpeed = MAX_BASE_SPEED_MPS;
-
-    // Heavy legs penalty when Muscle Fatigue > 75%
-    if (this.fatigue > 75) {
-      const over = (this.fatigue - 75) / 25; // 0..1
-      // At 100% fatigue, top speed drops from 5.35 down to ~3.45 m/s (~4:50 /km)
-      maxSpeed -= over * over * 1.9;
-    } else if (this.fatigue > 55) {
-      // Mild gradual fade between 55% and 75%
-      const mild = (this.fatigue - 55) / 20;
-      maxSpeed -= mild * 0.28;
-    }
-
-    // Slight top-end reduction when stamina is very low (< 20%)
-    if (this.stamina < 20) {
-      const lowRatio = (20 - this.stamina) / 20;
-      maxSpeed -= lowRatio * 0.45;
-    }
-
-    return Math.max(MIN_SPEED_MPS, maxSpeed);
+    return getAbsoluteMaxAchievableSpeed(
+      this.phys.stamina,
+      this.phys.fatigue,
+      this.phys.bonked,
+      this.sustainablePaceSec
+    );
   }
 
   /**
-   * Updates Stamina & Muscle Fatigue using real delta time (seconds) and race distance delta (meters).
-   * `staminaDrainMultiplier` combines aerodynamic slipstream/drag & HR Zone 5 penalty.
-   * `fatigueBuildMultiplier` applies HR Zone 5 redline fatigue amplification.
+   * Advances shared absolute Stamina, Muscle Fatigue, & Heart Rate in one zero-GC step
+   * using Player's dynamically anchored ceiling (`this.sustainablePaceSec`).
    */
-  public update(
-    realDt: number,
-    distanceDeltaM: number,
-    currentSpeedMps: number,
-    staminaDrainMultiplier = 1.0,
-    fatigueBuildMultiplier = 1.0
-  ): void {
-    if (this.hydratedTimer > 0) {
-      this.hydratedTimer = Math.max(0, this.hydratedTimer - realDt);
-    }
-
-    // 1. Stamina update (per real second)
-    if (currentSpeedMps <= RECOVERY_SPEED_MPS) {
-      // Easy/recovery pace -> recover stamina
-      const recoveryIntensity = (RECOVERY_SPEED_MPS - currentSpeedMps) / (RECOVERY_SPEED_MPS - MIN_SPEED_MPS);
-      const recoverRate = 1.0 + recoveryIntensity * 2.2; // 1.0% to 3.2% per real sec
-      this.stamina = clamp(this.stamina + recoverRate * realDt, 0, 100);
-    } else if (currentSpeedMps <= THRESHOLD_SPEED_MPS) {
-      // Sustainable aerobic cruise -> very slow stamina drain
-      const ratio = (currentSpeedMps - RECOVERY_SPEED_MPS) / (THRESHOLD_SPEED_MPS - RECOVERY_SPEED_MPS);
-      const drainRate = ratio * 0.38 * staminaDrainMultiplier; // up to ~0.38%/s
-      this.stamina = clamp(this.stamina - drainRate * realDt, 0, 100);
-    } else {
-      // Above threshold -> nonlinear stamina drain (sprinting burns fast!)
-      const over = (currentSpeedMps - THRESHOLD_SPEED_MPS) / (MAX_BASE_SPEED_MPS - THRESHOLD_SPEED_MPS);
-      const drainRate = (0.42 + over * 1.85 + over * over * 2.6) * staminaDrainMultiplier;
-      this.stamina = clamp(this.stamina - drainRate * realDt, 0, 100);
-    }
-
-    // Bonk state hysteresis
-    if (this.stamina <= 0.1) {
-      this.stamina = 0;
-      this.bonked = true;
-    } else if (this.bonked && this.stamina >= 15) {
-      this.bonked = false;
-    }
-
-    // 2. Muscle Fatigue update (accumulates with distance + amplified when pushing hard / low stamina)
-    // Base accumulation: ~1.35% per 100m (67.5% over 5km at steady pace without water)
-    const basePerMeter = 0.0135;
-    let effortMult = 1.0;
-
-    if (currentSpeedMps > THRESHOLD_SPEED_MPS) {
-      const over = (currentSpeedMps - THRESHOLD_SPEED_MPS) / (MAX_BASE_SPEED_MPS - THRESHOLD_SPEED_MPS);
-      effortMult += over * 1.15;
-    } else if (currentSpeedMps < RECOVERY_SPEED_MPS) {
-      effortMult = 0.55;
-    }
-
-    // Pushing hard while Stamina is low rapidly spikes muscle fatigue
-    if (this.stamina < 30 && currentSpeedMps > RECOVERY_SPEED_MPS) {
-      const lowStaminaFactor = (30 - this.stamina) / 30;
-      effortMult += lowStaminaFactor * 1.65;
-    }
-
-    // Hydrated buff significantly reduces fatigue buildup
-    if (this.hydratedTimer > 0) {
-      effortMult *= HYDRATED_FATIGUE_MULTIPLIER;
-    }
-
-    // Apply HR Zone 5 over-threshold fatigue multiplier
-    effortMult *= fatigueBuildMultiplier;
-
-    this.fatigue = clamp(this.fatigue + distanceDeltaM * basePerMeter * effortMult, 0, 100);
+  public stepSharedPhysiology(params: {
+    realDt: number;
+    distanceDeltaM: number;
+    distanceM: number;
+    effortSpeedMps: number;
+    aeroZone: AeroZone;
+    aeroStaminaMultOverride?: number;
+    missedAidStations: number;
+    isDehydrated: boolean;
+    extraStaminaMult?: number;
+    extraFatigueMult?: number;
+    accelStaminaCost: number;
+    accelFatigueCost: number;
+    accelHrBoostBpm: number;
+    microHrVarBpm?: number;
+  }): AbsolutePhysiologyStepResult {
+    return stepAbsolutePhysiology(
+      this.phys,
+      {
+        ...params,
+        sustainablePaceSec: this.sustainablePaceSec,
+      },
+      this.stepOutScratch
+    );
   }
 
   public getEffortInfo(currentSpeedMps: number): EffortInfo {
     let warning: string | null = null;
-    if (this.bonked) {
+    if (this.phys.bonked) {
       warning = 'Hết thể lực! Giảm tốc để hồi phục.';
-    } else if (this.fatigue >= 88) {
+    } else if (this.phys.fatigue >= 88) {
       warning = 'Nguy cơ căng cơ / chuột rút! Nặng chân rõ rệt.';
-    } else if (this.fatigue >= 78) {
+    } else if (this.phys.fatigue >= 78) {
       warning = 'Độ mỏi cơ cao — bắt đầu nặng chân.';
-    } else if (this.stamina <= 20) {
+    } else if (this.phys.stamina <= 20) {
       warning = 'Thể lực thấp! Đừng ép tốc độ quá cao.';
     }
 
-    if (this.bonked) {
+    const tierScale = (1000 / Math.max(150, this.sustainablePaceSec)) / ELITE_SUSTAINABLE_SPEED_MPS;
+
+    if (this.phys.bonked) {
       return { label: 'Cạn lực', colorClass: 'text-rose-400', warning };
     }
-    if (currentSpeedMps <= RECOVERY_SPEED_MPS) {
+    if (currentSpeedMps <= RECOVERY_PACE_SPEED_MPS * tierScale) {
       return { label: 'Hồi sức', colorClass: 'text-sky-400', warning };
     }
-    if (currentSpeedMps <= THRESHOLD_SPEED_MPS + 0.15) {
-      return { label: 'Nhịp đều', colorClass: 'text-emerald-400', warning };
+    if (currentSpeedMps <= (AEROBIC_CRUISE_SPEED_MPS + 0.15) * tierScale) {
+      return { label: 'Nhịp êm', colorClass: 'text-emerald-400', warning };
     }
-    if (currentSpeedMps <= 4.55) {
-      return { label: 'Ngưỡng cao', colorClass: 'text-amber-400', warning };
+    if (currentSpeedMps <= (ELITE_SUSTAINABLE_SPEED_MPS + 0.08) * tierScale) {
+      return { label: 'Ngưỡng đua', colorClass: 'text-amber-400', warning };
     }
-    return { label: 'Bứt tốc', colorClass: 'text-rose-400', warning };
+    return { label: 'Nước rút', colorClass: 'text-rose-400', warning };
   }
 }

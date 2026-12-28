@@ -2,7 +2,9 @@ import { BOT_TIERS, BOT_TOURNAMENTS } from '../config/catalogs';
 import {
   AeroZone,
   AidStationPromptState,
+  AmateurRaceScale,
   CameraMode,
+  formatAmateurScaleLabel,
   HeartRateSnapshot,
   LeaderboardEntry,
   RaceConfig,
@@ -47,8 +49,11 @@ export class HudController {
 
   private readonly hudCountdown = document.getElementById('hud-countdown')!;
   private readonly hudCountdownNum = document.getElementById('hud-countdown-num')!;
+  private readonly hudCountdownScale = document.getElementById('hud-countdown-scale')!;
 
   private readonly hudWaterPrompt = document.getElementById('hud-water-prompt')!;
+  private readonly waterTableLabel = document.getElementById('water-table-label')!;
+  private readonly waterActionLabel = document.getElementById('water-action-label')!;
   private readonly waterSweetZone = document.getElementById('water-sweet-zone')!;
   private readonly waterCursor = document.getElementById('water-cursor')!;
   private readonly touchWaterBtn = document.getElementById('touch-water')!;
@@ -63,6 +68,7 @@ export class HudController {
   private readonly hudPhysWarning = document.getElementById('hud-phys-warning')!;
 
   // Finish Summary elements
+  private readonly finishRaceMeta = document.getElementById('finish-race-meta')!;
   private readonly finishRank = document.getElementById('finish-rank')!;
   private readonly finishTime = document.getElementById('finish-time')!;
   private readonly finishAvgPace = document.getElementById('finish-avg-pace')!;
@@ -94,6 +100,7 @@ export class HudController {
   private prevHydratedCeil = -1;
   private prevAidText = '';
   private prevPromptActive = false;
+  private prevPromptTableKey = '';
 
   public bindFinishActions(onRestart: () => void, onBackToMainMenu: () => void): void {
     document.getElementById('btn-restart')!.addEventListener('click', onRestart);
@@ -134,11 +141,20 @@ export class HudController {
     });
   }
 
-  public setModeBadge(raceConfig: RaceConfig, isFirebaseOnline: boolean, realPeerCount: number): void {
+  public setModeBadge(
+    raceConfig: RaceConfig,
+    isFirebaseOnline: boolean,
+    realPeerCount: number,
+    raceScale: AmateurRaceScale | null = null
+  ): void {
     if (raceConfig.mode === 'bot') {
-      const tourName =
-        raceConfig.tournamentId === 'pro_race' ? 'Giải Chuyên nghiệp' : 'Giải Phong trào';
-      this.hudNetBadge.textContent = tourName;
+      if (raceConfig.tournamentId === 'pro_race') {
+        this.hudNetBadge.textContent = 'Giải Chuyên nghiệp';
+      } else if (raceScale !== null) {
+        this.hudNetBadge.textContent = `Giải Phong trào • ${formatAmateurScaleLabel(raceScale)}`;
+      } else {
+        this.hudNetBadge.textContent = 'Giải Phong trào';
+      }
     } else if (isFirebaseOnline) {
       this.hudNetBadge.textContent =
         realPeerCount > 0 ? `Online (${realPeerCount + 1})` : 'Online + Bot';
@@ -167,6 +183,7 @@ export class HudController {
     this.prevHydratedCeil = -1;
     this.prevAidText = '';
     this.prevPromptActive = false;
+    this.prevPromptTableKey = '';
   }
 
   public hideAll(): void {
@@ -192,12 +209,21 @@ export class HudController {
     this.hudEl.classList.remove('hidden');
   }
 
-  public setCountdown(text: string | null): void {
+  public setCountdown(text: string | null, scaleLabel?: string | null): void {
     if (text === null) {
       this.hudCountdown.classList.add('hidden');
+      this.hudCountdownScale.classList.add('hidden');
     } else {
       this.hudCountdown.classList.remove('hidden');
       this.hudCountdownNum.textContent = text;
+      if (scaleLabel !== undefined) {
+        if (scaleLabel) {
+          this.hudCountdownScale.textContent = scaleLabel;
+          this.hudCountdownScale.classList.remove('hidden');
+        } else {
+          this.hudCountdownScale.classList.add('hidden');
+        }
+      }
     }
   }
 
@@ -223,15 +249,34 @@ export class HudController {
   }
 
   /**
-   * High-frequency update strictly for the aid-station timing cursor while active.
+   * High-frequency update strictly for the aid-station 4-table timing cursor while active.
    */
   public updateWaterPromptOnly(aidPrompt: AidStationPromptState): void {
     if (!aidPrompt.active) return;
-    if (!this.prevPromptActive) {
+
+    const tableKey = `${aidPrompt.stationIndex}|${aidPrompt.subTableIndex}|${aidPrompt.subTableStatus}|${aidPrompt.sweetStart.toFixed(3)}`;
+    if (!this.prevPromptActive || tableKey !== this.prevPromptTableKey) {
       this.prevPromptActive = true;
+      this.prevPromptTableKey = tableKey;
+
       this.hudWaterPrompt.classList.remove('hidden');
       this.hudWaterPrompt.classList.add('flex');
-      this.touchWaterBtn.classList.remove('hidden');
+
+      const tableNum = aidPrompt.subTableIndex + 1;
+      const lockedMiss = aidPrompt.subTableStatus === 'missed_press';
+      this.waterTableLabel.textContent = `Bàn ${tableNum}/${aidPrompt.subTableCount}`;
+      this.waterActionLabel.textContent = lockedMiss ? 'Đã trượt' : '[SPACE] Lấy nước';
+      this.waterActionLabel.className = lockedMiss
+        ? 'font-bold text-amber-300'
+        : 'font-bold text-white';
+      this.hudWaterPrompt.style.opacity = lockedMiss ? '0.52' : '1';
+
+      if (lockedMiss) {
+        this.touchWaterBtn.classList.add('hidden');
+      } else {
+        this.touchWaterBtn.classList.remove('hidden');
+      }
+
       this.waterSweetZone.style.left = `${(aidPrompt.sweetStart * 100).toFixed(1)}%`;
       this.waterSweetZone.style.width = `${((aidPrompt.sweetEnd - aidPrompt.sweetStart) * 100).toFixed(1)}%`;
     }
@@ -278,8 +323,9 @@ export class HudController {
       this.prevHrVal = hr.currentHR;
       this.hudHrVal.textContent = String(hr.currentHR);
 
+      // Bottom arc sweeps left (+56deg, Zone 1 Gray) -> right (-56deg, Zone 5 Red)
       const normArc = getHRNormalizedArcPosition(hr.currentHR);
-      const angleStr = (-56 + normArc * 112).toFixed(1);
+      const angleStr = (56 - normArc * 112).toFixed(1);
       if (angleStr !== this.prevMarkerAngle) {
         this.prevMarkerAngle = angleStr;
         this.watchHrMarker.setAttribute('transform', `rotate(${angleStr} 100 100)`);
@@ -290,7 +336,9 @@ export class HudController {
       this.prevHrZone = hr.zone;
       this.watchHrIcon.setAttribute('fill', hr.zoneColor);
       for (let i = 0; i < 5; i++) {
-        this.watchArcs[i].setAttribute('opacity', hr.zone === i + 1 ? '1' : '0.35');
+        const isCurrent = hr.zone === i + 1;
+        this.watchArcs[i].setAttribute('opacity', isCurrent ? '1' : '0.28');
+        this.watchArcs[i].setAttribute('stroke-width', isCurrent ? '9' : '6.5');
       }
     }
 
@@ -456,10 +504,18 @@ export class HudController {
     splits: SplitRecord[];
     standings: LeaderboardEntry[];
     isOnlineLeaderboard: boolean;
+    raceMetaLabel?: string;
   }): void {
     this.hudEl.classList.add('hidden');
     this.finishScreenEl.classList.remove('hidden');
     this.finishScreenEl.classList.add('flex');
+
+    if (params.raceMetaLabel) {
+      this.finishRaceMeta.textContent = params.raceMetaLabel;
+      this.finishRaceMeta.classList.remove('hidden');
+    } else {
+      this.finishRaceMeta.classList.add('hidden');
+    }
 
     this.finishRank.textContent = `#${params.rank} / ${params.totalRunners}`;
     this.finishTime.textContent = formatTime(params.totalTimeSec);
@@ -514,13 +570,34 @@ export class HudController {
       `;
       this.finishLeaderboard.appendChild(tr);
 
-      // Expandable IQ & Psychology trait row on click for Bot entries
+      // Expandable IQ, Pack, 6-Skill Loadout & Post-Race Incident detail row on click for Bot entries
       if (isBotWithMeta && entry.traitSummary) {
         const detailTr = document.createElement('tr');
         detailTr.className = 'hidden bg-slate-50 text-[10px] text-slate-600';
+        const packHtml = entry.packSummary
+          ? `<span class="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-sky-100 border border-sky-300 text-sky-900 font-extrabold">${entry.packSummary}</span>`
+          : '';
+        const personalityHtml = entry.personalitySummary
+          ? `<span class="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-violet-100 border border-violet-300 text-violet-900 font-extrabold">${entry.personalitySummary}</span>`
+          : '';
+        const specialRoleHtml = entry.specialRoleTag
+          ? entry.specialRoleTag === 'Đầu đàn giải nhỏ'
+            ? `<span class="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 font-extrabold">${entry.specialRoleTag}</span>`
+            : `<span class="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-orange-900 font-extrabold">${entry.specialRoleTag}</span>`
+          : '';
+        const incidentHtml = entry.incidentSummary
+          ? `<span class="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 font-extrabold">${entry.incidentSummary}</span>`
+          : '';
+        const skillLineHtml = entry.skillSummary
+          ? `<div class="mt-0.5 pl-3 text-[9.5px] text-slate-500 font-semibold">${entry.skillSummary}</div>`
+          : '';
         detailTr.innerHTML = `
-          <td colspan="5" class="py-1 px-3 font-semibold border-t border-slate-100">
-            <span class="text-slate-400 mr-1">↳</span> ${entry.traitSummary}
+          <td colspan="5" class="py-1.5 px-3 font-semibold border-t border-slate-100">
+            <div class="flex flex-wrap items-center gap-y-0.5">
+              <span class="text-slate-400 mr-1">↳</span>
+              <span>${entry.traitSummary}</span>${packHtml}${personalityHtml}${specialRoleHtml}${incidentHtml}
+            </div>
+            ${skillLineHtml}
           </td>
         `;
         this.finishLeaderboard.appendChild(detailTr);

@@ -1,3 +1,11 @@
+import {
+  BALANCE_CONFIG,
+  ELITE_SUSTAINABLE_SPEED_MPS,
+  MAX_SPRINT_SPEED_MPS,
+  MIN_JOG_SPEED_MPS,
+  RECOVERY_PACE_SPEED_MPS,
+} from './config/balanceConfig';
+
 export const RACE_DISTANCE_M = 5000;
 
 /**
@@ -22,17 +30,21 @@ export const AID_LANE_MIN_X = 2.0; // Right lane for aid stations
 export const AID_STATION_DISTANCES = [1500, 3000, 4200] as const;
 export const AID_WARNING_DISTANCE = 200; // meters before station
 
-// Aid station interactive capture window in race meters relative to station center
-export const AID_ZONE_START_OFFSET = -45;
-export const AID_ZONE_END_OFFSET = 35;
+// 4 separate sub-tables per aid station (~36 race meters apart = ~1.5-2.2s between tables)
+export const AID_SUB_TABLE_OFFSETS_M = [-36, 0, 36, 72] as const;
+export const AID_SUB_TABLE_START_OFFSET = -17; // capture window starts 17m before table center
+export const AID_SUB_TABLE_END_OFFSET = 11; // capture window ends 11m after table center
+export const AID_BASE_SWEET_HALF_WIDTH = 0.108; // ~25% narrower than old 0.145 base window
+export const AID_COMPOSURE_SHRINK_PER_STACK = 0.25; // ~25% narrower per missed press
+export const AID_COMPOSURE_MIN_SCALE = 0.42; // never shrinks below 42% of base width
 
-// Real-world running speeds (m/s)
-// 6:30/km = 2.56 m/s (easy jog) | 4:30/km = 3.70 m/s (steady) | 3:05/km = 5.40 m/s (all-out sprint)
-export const MIN_SPEED_MPS = 2.55; // ~6:32 /km
-export const RECOVERY_SPEED_MPS = 3.25; // ~5:07 /km (stamina recovers below this)
-export const THRESHOLD_SPEED_MPS = 3.85; // ~4:20 /km (sustainable steady threshold)
-export const MAX_BASE_SPEED_MPS = 5.35; // ~3:07 /km (full sprint when fresh)
-export const INITIAL_TARGET_SPEED_MPS = 3.75; // ~4:26 /km starting cruise
+// Real-world running speeds (m/s) — derived from shared Elite ceiling in BALANCE_CONFIG
+// 6:32/km = 2.55 m/s | 4:45/km = 3.51 m/s (recovery) | 3:20/km = 5.00 m/s (Elite sustainable) | 2:57/km = 5.65 m/s (max kick)
+export const MIN_SPEED_MPS = MIN_JOG_SPEED_MPS; // ~6:32 /km
+export const RECOVERY_SPEED_MPS = RECOVERY_PACE_SPEED_MPS; // ~4:45 /km (stamina recovers below this)
+export const THRESHOLD_SPEED_MPS = ELITE_SUSTAINABLE_SPEED_MPS; // ~3:20 /km (shared Elite sustainable threshold)
+export const MAX_BASE_SPEED_MPS = MAX_SPRINT_SPEED_MPS; // ~2:57 /km (full sprint when fresh)
+export const INITIAL_TARGET_SPEED_MPS = 3.92; // ~4:15 /km comfortable Zone 3 starting cruise
 
 // Collision parameters (in world units & race meters)
 export const COLLISION_RADIUS_X = 0.62;
@@ -59,9 +71,9 @@ export const AERO_FLARE_X = 0.52; // outward V-flare by tail end (u = 1)
 export const AERO_RIBBON_BAND_HALF = 0.22; // half-width of side-wash band along each V-wing
 
 export const AERO_DRAFT_STAMINA_MULT = 0.82; // -18% stamina drain (within 15–20%)
-export const AERO_DRAG_STAMINA_MULT = 1.09; // +9% stamina drain (within 8–10%)
+export const AERO_DRAG_STAMINA_MULT = 1 + 0.11 * BALANCE_CONFIG.turbulencePenaltyMult; // scaled by BALANCE_CONFIG (~1.19x)
 export const AERO_STATE_DEBOUNCE_S = 0.3; // 0.30s smoothing/debounce
-// Ultra-subtle wake visibility (realistic air shimmer, barely visible unless looking closely)
-export const AERO_MIN_OPACITY = 0.02;
-export const AERO_MAX_OPACITY = 0.055;
+// Ultra-faint wake visibility (only faintly perceptible when tucked close behind a runner)
+export const AERO_MIN_OPACITY = 0.008;
+export const AERO_MAX_OPACITY = 0.022;
 

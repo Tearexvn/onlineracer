@@ -11,8 +11,17 @@ import { DEFAULT_RACE_CONFIG, DEFAULT_RUNNER_PROFILE } from '../config/catalogs'
 import { buildRaceTrack } from '../scene/TrackBuilder';
 import { createRunnerMesh, RunnerMesh } from '../scene/RunnerMesh';
 import {
+  AIRunnerState,
+  AmateurRaceScale,
   AppScreenState,
+  BotTierId,
   CameraMode,
+  formatAmateurScaleLabel,
+  formatBotIncidentSummary,
+  formatBotPackSummary,
+  formatBotSkillLoadoutSummary,
+  formatElitePersonalitySummary,
+  HeartRateSnapshot,
   LeaderboardEntry,
   RaceConfig,
   RacePhase,
@@ -20,9 +29,11 @@ import {
   RunnerState,
   SplitRecord,
 } from '../types';
+import { BOT_TIERS } from '../config/catalogs';
 import { clamp, formatPaceSeconds, lerp } from '../utils';
 import { PacingSystem } from './PacingSystem';
 import { AIManager } from './AIManager';
+import { PlayerBaitTracker } from './BotPsychologyEngine';
 import { CollisionSystem } from './CollisionSystem';
 import { AidStationManager } from './AidStationManager';
 import { AerodynamicsSystem, sortRunnersByDistance } from './AerodynamicsSystem';
@@ -30,6 +41,7 @@ import { HeartRateModel } from './HeartRateModel';
 import { PaceDriftController } from './PaceDriftController';
 import { SensationSystem } from './SensationSystem';
 import { applyLateralSteering, MAX_LATERAL_SPEED } from './SteeringPhysics';
+import { AccelerationCostOutput, applyAccelerationCost } from './AccelerationCost';
 import { FirebaseSync } from '../network/FirebaseSync';
 import { HudController } from '../ui/HudController';
 
@@ -65,6 +77,7 @@ export class GameEngine {
   private readonly heartRate = new HeartRateModel();
   private readonly paceDrift = new PaceDriftController();
   private readonly sensation = new SensationSystem();
+  private readonly baitTracker = new PlayerBaitTracker();
 
   public runnerProfile: RunnerProfile = {
     ...DEFAULT_RUNNER_PROFILE,
@@ -81,7 +94,17 @@ export class GameEngine {
   private player: RunnerState;
   private playerMesh: RunnerMesh;
   private targetSpeedMps = INITIAL_TARGET_SPEED_MPS;
+  private playerMaxSpeedMps = MAX_BASE_SPEED_MPS;
+  private currentRaceScale: AmateurRaceScale | null = null;
+  private currentTop1Tier: BotTierId = 'elite';
   private playerEffortSpeedMps = 0;
+  private prevPlayerEffortSpeedMps = 0;
+  private readonly playerAccelScratch: AccelerationCostOutput = {
+    accelMps2: 0,
+    staminaCost: 0,
+    fatigueCost: 0,
+    hrBoostBpm: 0,
+  };
 
   // Reusable zero-GC scratch containers (Rule 4: no per-frame allocations)
   private prevAheadIds = new Set<string>();
@@ -384,6 +407,11 @@ export class GameEngine {
 
     this.targetSpeedMps = INITIAL_TARGET_SPEED_MPS;
     this.playerEffortSpeedMps = 0;
+    this.prevPlayerEffortSpeedMps = 0;
+    this.playerAccelScratch.accelMps2 = 0;
+    this.playerAccelScratch.staminaCost = 0;
+    this.playerAccelScratch.fatigueCost = 0;
+    this.playerAccelScratch.hrBoostBpm = 0;
     this.raceTimeSec = 0;
     this.raceRealTimeSec = 0;
     this.lastSplitKm = 0;
@@ -403,9 +431,23 @@ export class GameEngine {
     this.heartRate.reset();
     this.paceDrift.reset();
     this.sensation.reset();
+    this.baitTracker.reset();
 
-    // Generate Bot Tournament field & place Player on Starting Grid (Row 1 or Row 2)
+    // Generate Bot Tournament field (4-step Amateur scale + top1Tier anchoring + Top-2 step-up)
     const grid = this.setupAIField();
+    this.currentRaceScale = grid.raceScale;
+    this.currentTop1Tier = grid.top1Tier;
+
+    // Dynamically anchor Player's physiological ceiling ~4s/km behind actual `top1Tier`
+    this.pacing.reset(grid.playerSustainablePaceSec);
+    this.playerMaxSpeedMps = this.pacing.getMaxAchievableSpeed();
+    // Start at a comfortable Zone 3 pace tailored to this race's ceiling
+    this.targetSpeedMps = clamp(
+      1000 / (grid.playerSustainablePaceSec + 32),
+      MIN_SPEED_MPS,
+      this.playerMaxSpeedMps
+    );
+
     this.player.x = grid.playerStartX;
     this.player.targetX = grid.playerStartX;
     this.player.distanceM = grid.playerStartDistanceM;
@@ -443,12 +485,20 @@ export class GameEngine {
     this.hud.setModeBadge(
       this.raceConfig,
       Boolean(this.firebaseSync?.isOnline),
-      this.firebaseSync ? this.firebaseSync.remotePlayers.size : 0
+      this.firebaseSync ? this.firebaseSync.remotePlayers.size : 0,
+      this.currentRaceScale
     );
+
+    const countdownScaleLabel =
+      this.raceConfig.mode === 'bot' && this.currentRaceScale !== null
+        ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)}`
+        : this.raceConfig.mode === 'bot'
+          ? 'Giải Chuyên nghiệp'
+          : null;
 
     this.phase = 'countdown';
     this.countdownTimer = 3.0;
-    this.hud.setCountdown('3');
+    this.hud.setCountdown('3', countdownScaleLabel);
   }
 
   public restartRace(): void {
@@ -486,9 +536,13 @@ export class GameEngine {
     if (result === 'success') {
       this.pacing.applyWaterSuccess();
       this.sensation.notifyWaterGrabbed(this.player.speedMps);
+      // Force immediate sensation & HUD DOM sync so "Khô cổ" clears instantly
+      this.hudUpdateAccum = 1.0;
       this.hud.showToast('💧 Lấy nước thành công! +30% Thể lực & giảm mỏi cơ', 'success');
     } else if (result === 'miss') {
-      this.hud.showToast('Trượt ly nước! Không nhận được hồi phục', 'warn');
+      this.hudUpdateAccum = 1.0;
+      const tableNum = Math.max(1, this.aidStations.prompt.subTableIndex + 1);
+      this.hud.showToast(`Trượt bàn ${tableNum}/4 — Căn lại ở bàn sau`, 'warn');
     }
   }
 
@@ -540,7 +594,12 @@ export class GameEngine {
     if (!this.firebaseSync) return;
 
     const incoming = this.firebaseSync.remotePlayers;
-    this.hud.setModeBadge(this.raceConfig, this.firebaseSync.isOnline, incoming.size);
+    this.hud.setModeBadge(
+      this.raceConfig,
+      this.firebaseSync.isOnline,
+      incoming.size,
+      this.currentRaceScale
+    );
 
     for (const [id, mesh] of this.remoteMeshes.entries()) {
       if (!incoming.has(id)) {
@@ -598,7 +657,12 @@ export class GameEngine {
       if (isVisible) {
         mesh.group.position.set(runner.x, 0, -runner.distanceM * WORLD_Z_PER_METER);
         mesh.updateAnimation(runner.stridePhase, runner.speedMps);
-        mesh.updateWake(realDt, runner.speedMps, dzAheadWorld <= 28 && dzAheadWorld >= -12);
+        // Rule 4B: Wake ribbons ONLY visible for runners immediately ahead & near player's lane
+        const allowWake =
+          dzAheadWorld > 0.3 &&
+          dzAheadWorld <= 11.0 &&
+          Math.abs(runner.x - this.player.x) <= 2.8;
+        mesh.updateWake(realDt, runner.speedMps, allowWake);
       }
     }
   }
@@ -632,9 +696,13 @@ export class GameEngine {
     realDt: number,
     raceDt: number,
     aeroZone: import('../types').AeroZone,
-    staminaDrainMultiplier: number,
-    fatigueBuildMultiplier: number
-  ): { distDelta: number; playerAdjustingPace: boolean; unattendedSec: number } {
+    aeroStaminaMult: number
+  ): {
+    distDelta: number;
+    playerAdjustingPace: boolean;
+    unattendedSec: number;
+    hrSnap: HeartRateSnapshot;
+  } {
     const accelInput =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.virtualKeys.has('up') ? 1 : 0) -
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.virtualKeys.has('down') ? 1 : 0);
@@ -644,7 +712,7 @@ export class GameEngine {
       this.targetSpeedMps = clamp(
         this.targetSpeedMps + accelInput * 1.25 * realDt,
         MIN_SPEED_MPS,
-        MAX_BASE_SPEED_MPS
+        this.playerMaxSpeedMps
       );
     }
 
@@ -668,6 +736,7 @@ export class GameEngine {
       sensationPaceBiasMps: this.latestSensationEffects.paceBiasMps,
       driftVarianceMult: this.latestSensationEffects.driftVarianceMult,
       playerAdjustingPace,
+      maxSpeedMps: this.playerMaxSpeedMps,
     });
 
     // 3. Separate Effort Speed (for Stamina/Fatigue/HR) vs Turn-Penalized Forward Speed
@@ -676,10 +745,19 @@ export class GameEngine {
       Math.min(driftOut.effortTargetSpeedMps, maxAllowed) * this.collision.getSpeedMultiplier();
 
     const accelRate = effortTarget > this.playerEffortSpeedMps ? 3.0 : 4.0;
+    this.prevPlayerEffortSpeedMps = this.playerEffortSpeedMps;
     this.playerEffortSpeedMps = lerp(
       this.playerEffortSpeedMps,
       effortTarget,
       Math.min(1, realDt * accelRate)
+    );
+
+    // Shared positive acceleration energy cost (ignores free drafting speed boost!)
+    const accelCost = applyAccelerationCost(
+      this.playerEffortSpeedMps,
+      this.prevPlayerEffortSpeedMps,
+      realDt,
+      this.playerAccelScratch
     );
 
     // Actual forward speed includes vacuum/drag speed effect AND 4–6% lateral turning loss
@@ -691,14 +769,24 @@ export class GameEngine {
     this.player.distanceM += distDelta;
     this.player.stridePhase += realDt * this.player.speedMps * 3.1;
 
-    // 4. Stamina & Muscle Fatigue ALWAYS use `playerEffortSpeedMps` (turning does NOT save stamina!)
-    this.pacing.update(
+    // 4. Shared Absolute Elite Physiology Step (Stamina + Fatigue + HR + Zone 5 + Penalties)
+    const physStep = this.pacing.stepSharedPhysiology({
       realDt,
-      distDelta,
-      this.playerEffortSpeedMps,
-      staminaDrainMultiplier * this.latestSensationEffects.staminaDrainMult,
-      fatigueBuildMultiplier * this.latestSensationEffects.fatigueMult
-    );
+      distanceDeltaM: distDelta,
+      distanceM: this.player.distanceM,
+      effortSpeedMps: this.playerEffortSpeedMps,
+      aeroZone,
+      aeroStaminaMultOverride: aeroStaminaMult,
+      missedAidStations: this.aidStations.getMissedCount(),
+      isDehydrated: this.latestSensationEffects.hasDryThroat,
+      extraStaminaMult: this.latestSensationEffects.staminaDrainMult,
+      extraFatigueMult: this.latestSensationEffects.fatigueMult,
+      accelStaminaCost: accelCost.staminaCost,
+      accelFatigueCost: accelCost.fatigueCost,
+      accelHrBoostBpm: accelCost.hrBoostBpm,
+      microHrVarBpm: this.heartRate.getMicroVariability(realDt),
+    });
+    const hrSnap = this.heartRate.syncFromPhysiology(realDt, this.pacing.phys, physStep);
 
     // 5. Aid Station Check
     const missedByPassing = this.aidStations.update(
@@ -735,7 +823,7 @@ export class GameEngine {
       }
     }
 
-    // 7. Update Player 3D Mesh, Lateral Body Lean & Wake Ribbons
+    // 7. Update Player 3D Mesh & Lateral Body Lean (Player's own wake stays hidden in open air)
     this.playerMesh.group.position.set(
       this.player.x,
       0,
@@ -744,7 +832,7 @@ export class GameEngine {
     this.playerMesh.group.rotation.y = 0;
     this.playerMesh.setLateralLean(steerOut.leanAngleRad);
     this.playerMesh.updateAnimation(this.player.stridePhase, this.player.speedMps);
-    this.playerMesh.updateWake(realDt, this.player.speedMps, this.cameraBlend > 0.16);
+    this.playerMesh.updateWake(realDt, this.player.speedMps, false);
 
     // 8. Broadcast to Firebase in Online mode
     this.firebaseSync?.pushPlayerState({
@@ -765,6 +853,7 @@ export class GameEngine {
       distDelta,
       playerAdjustingPace,
       unattendedSec: driftOut.unattendedSec,
+      hrSnap,
     };
   }
 
@@ -815,6 +904,13 @@ export class GameEngine {
     if (this.screenState !== 'FINISHED') return;
 
     const hrSummary = this.heartRate.getRaceSummaryStats();
+    const top1Label = BOT_TIERS[this.currentTop1Tier].label;
+    const raceMetaLabel =
+      this.raceConfig.mode === 'bot'
+        ? this.currentRaceScale !== null
+          ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)} • Đỉnh giải: ${top1Label}`
+          : `Giải Chuyên nghiệp • Đỉnh giải: ${top1Label}`
+        : `Đua Online • Đỉnh giải: ${top1Label}`;
 
     this.hud.showFinishSummary({
       rank,
@@ -826,6 +922,7 @@ export class GameEngine {
       splits: this.splits,
       standings: displayStandings,
       isOnlineLeaderboard: isOnlineLb,
+      raceMetaLabel,
     });
 
     this.callbacks.onRaceFinished?.();
@@ -848,11 +945,31 @@ export class GameEngine {
       }
 
       const aiMeta = r.isAI
-        ? {
-            tier: (r as import('../types').AIRunnerState).tier,
-            iq: (r as import('../types').AIRunnerState).iq,
-            traitSummary: (r as import('../types').AIRunnerState).traitSummary,
-          }
+        ? (() => {
+            const ai = r as AIRunnerState;
+            return {
+              tier: ai.tier,
+              iq: ai.iq,
+              traitSummary: ai.traitSummary,
+              packSummary: formatBotPackSummary(
+                ai.initialPack,
+                ai.currentPack,
+                ai.droppedFromLeadAtM
+              ),
+              personalitySummary: formatElitePersonalitySummary(
+                ai.endgameStyle,
+                ai.surgeResponse,
+                ai.eliteKickLaunchM
+              ),
+              specialRoleTag: ai.isSmallRaceContender
+                ? 'Đầu đàn giải nhỏ'
+                : ai.isTop2Challenger
+                  ? 'Thách thức Tốp đầu'
+                  : undefined,
+              skillSummary: formatBotSkillLoadoutSummary(ai.skills),
+              incidentSummary: formatBotIncidentSummary(ai.incidentFlags),
+            };
+          })()
         : {};
 
       return {
@@ -1055,11 +1172,16 @@ export class GameEngine {
       mesh.setVisible(true);
       mesh.group.position.set(ai.x, 0, -ai.distanceM * WORLD_Z_PER_METER);
 
-      // Tier 1 (Near: <= 28m ahead): full animation + subtle lean + ultra-subtle wake ribbon
+      // Tier 1 (Near: <= 28m ahead): full animation + subtle lean
+      // Rule 4B: Wake ribbon ONLY visible for runners immediately ahead (0 < dz <= 11m) & within 2.8m laterally
       if (dzAheadWorld <= 28) {
         mesh.setLateralLean(-(ai.lateralVelocity / MAX_LATERAL_SPEED) * 0.105);
         mesh.updateAnimation(ai.stridePhase, ai.speedMps);
-        mesh.updateWake(realDt, ai.speedMps, dzAheadWorld >= -12);
+        const allowWake =
+          dzAheadWorld > 0.3 &&
+          dzAheadWorld <= 11.0 &&
+          Math.abs(ai.x - this.player.x) <= 2.8;
+        mesh.updateWake(realDt, ai.speedMps, allowWake);
       } else {
         // Tier 2 (Mid: 28m .. 100m ahead): wake OFF, limb anim every 3rd frame
         if ((fc + i) % 3 === 0) {
@@ -1107,7 +1229,7 @@ export class GameEngine {
         this.hudUpdateAccum = 1;
         this.hud.showToast('XUẤT PHÁT! Giữ nhịp ổn định để chinh phục 5km.', 'success');
       }
-      const hrSnap = this.heartRate.updateCountdown(realDt);
+      const hrSnap = this.heartRate.updateCountdown(realDt, this.pacing.phys);
       this.syncRemotePlayers(realDt);
       this.updateRaceCamera(realDt);
       this.updateAiMeshesWithLod(realDt);
@@ -1141,8 +1263,17 @@ export class GameEngine {
       const sortedRunners = this.getAllRunners();
       sortRunnersByDistance(sortedRunners);
 
-      // Update AI runners using sorted neighbor window
-      this.aiManager.update(realDt, raceDt, this.raceTimeSec, sortedRunners);
+      // Detect anti-spam two-way Player bait events (surge_bait / break_draft_bait)
+      const baitEvent = this.baitTracker.update(
+        realDt,
+        this.player,
+        this.playerEffortSpeedMps,
+        this.aiManager.runners,
+        this.raceRealTimeSec
+      );
+
+      // Update AI runners using sorted neighbor window + optional bait event
+      this.aiManager.update(realDt, raceDt, this.raceTimeSec, sortedRunners, baitEvent);
 
       // Sync Online peers
       this.syncRemotePlayers(realDt);
@@ -1154,27 +1285,14 @@ export class GameEngine {
       // Evaluate Player Aerodynamics (binary-search forward neighbor window)
       const aeroEval = this.aero.updatePlayer(realDt, this.player, sortedAfterAI);
 
-      // Evaluate Realistic Heart Rate (uses playerEffortSpeedMps so turning does not reduce HR!)
-      const hrSnap = this.heartRate.updateRacing({
-        realDt,
-        currentSpeedMps: Math.max(this.playerEffortSpeedMps, this.player.speedMps),
-        distanceM: this.player.distanceM,
-        fatigue: this.pacing.fatigue,
-        hydratedTimer: this.pacing.hydratedTimer,
-        missedAidStations: this.aidStations.getMissedCount(),
-        aeroZone: aeroEval.zone,
-        extraCardiacDriftBpm: this.latestSensationEffects.extraCardiacDriftBpm,
-      });
-
-      // Update Player (organic pace drift, aero speed boost/drop, weighted steering)
-      const combinedStaminaMult = aeroEval.staminaDrainMultiplier * hrSnap.staminaPenaltyMult;
+      // Update Player (organic pace drift, weighted steering, shared AbsolutePhysiologyModel & HR)
       const playerStep = this.updatePlayer(
         realDt,
         raceDt,
         aeroEval.zone,
-        combinedStaminaMult,
-        hrSnap.fatiguePenaltyMult
+        aeroEval.staminaDrainMultiplier
       );
+      const hrSnap = playerStep.hrSnap;
 
       // Sweep-and-prune Cylinder Collisions on distance-sorted array (|dz| <= 2.6m only!)
       sortRunnersByDistance(sortedAfterAI);

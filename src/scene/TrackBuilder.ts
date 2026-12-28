@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   AID_STATION_DISTANCES,
+  AID_SUB_TABLE_OFFSETS_M,
   AID_WARNING_DISTANCE,
   RACE_DISTANCE_M,
   TRACK_WIDTH,
@@ -103,10 +104,11 @@ export function buildRaceTrack(scene: THREE.Scene): void {
     );
   }
 
-  // 6. Three Official Aid Stations (1.5km, 3.0km, 4.2km) + 200m Warning Signs
+  // 6. Three Official Aid Stations (1.5km, 3.0km, 4.2km) — 4 separate spaced sub-tables each + shared assets
+  const aidShared = createSharedAidAssets();
   for (const stationM of AID_STATION_DISTANCES) {
     const stationZ = -stationM * WORLD_Z_PER_METER;
-    buildAidStation(scene, stationZ, `${(stationM / 1000).toFixed(1)} KM`);
+    buildAidStation(scene, stationZ, `${(stationM / 1000).toFixed(1)} KM`, aidShared);
 
     const warnZ = -(stationM - AID_WARNING_DISTANCE) * WORLD_Z_PER_METER;
     buildAidWarningSign(scene, warnZ);
@@ -262,134 +264,152 @@ function buildAidWarningSign(scene: THREE.Scene, zPos: number): void {
   scene.add(group);
 }
 
-function buildAidStation(scene: THREE.Scene, zPos: number, kmLabel: string): void {
+interface SharedAidAssets {
+  laneStripGeo: THREE.PlaneGeometry;
+  laneStripMat: THREE.MeshBasicMaterial;
+  tableGeo: THREE.BoxGeometry;
+  tableMat: THREE.MeshLambertMaterial;
+  clothGeo: THREE.BoxGeometry;
+  clothMat: THREE.MeshLambertMaterial;
+  cupGeo: THREE.CylinderGeometry;
+  cupMat: THREE.MeshLambertMaterial;
+  volBodyGeo: THREE.BoxGeometry;
+  volBodyMat: THREE.MeshLambertMaterial;
+  volHeadGeo: THREE.SphereGeometry;
+  volHeadMat: THREE.MeshLambertMaterial;
+  roofGeo: THREE.ConeGeometry;
+  roofMat: THREE.MeshLambertMaterial;
+  poleGeo: THREE.CylinderGeometry;
+  poleMat: THREE.MeshLambertMaterial;
+  signBoardGeo: THREE.BoxGeometry;
+  signSideMat: THREE.MeshLambertMaterial;
+}
+
+function createSharedAidAssets(): SharedAidAssets {
+  return {
+    laneStripGeo: new THREE.PlaneGeometry(3.2, 5.2),
+    laneStripMat: new THREE.MeshBasicMaterial({ color: 0x0284c7, transparent: true, opacity: 0.42 }),
+    tableGeo: new THREE.BoxGeometry(1.1, 0.12, 2.6),
+    tableMat: new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }),
+    clothGeo: new THREE.BoxGeometry(1.06, 0.85, 2.52),
+    clothMat: new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
+    cupGeo: new THREE.CylinderGeometry(0.06, 0.045, 0.15, 6),
+    cupMat: new THREE.MeshLambertMaterial({ color: 0xf8fafc }),
+    volBodyGeo: new THREE.BoxGeometry(0.45, 0.85, 0.35),
+    volBodyMat: new THREE.MeshLambertMaterial({ color: 0x38bdf8 }),
+    volHeadGeo: new THREE.SphereGeometry(0.18, 6, 5),
+    volHeadMat: new THREE.MeshLambertMaterial({ color: 0xf1c27d }),
+    roofGeo: new THREE.ConeGeometry(2.1, 0.95, 4),
+    roofMat: new THREE.MeshLambertMaterial({ color: 0x0284c7 }),
+    poleGeo: new THREE.CylinderGeometry(0.045, 0.045, 2.45, 5),
+    poleMat: new THREE.MeshLambertMaterial({ color: 0xf1f5f9 }),
+    signBoardGeo: new THREE.BoxGeometry(2.6, 1.2, 0.16),
+    signSideMat: new THREE.MeshLambertMaterial({ color: 0x0284c7 }),
+  };
+}
+
+function buildAidStation(
+  scene: THREE.Scene,
+  zPos: number,
+  kmLabel: string,
+  shared: SharedAidAssets
+): void {
   const group = new THREE.Group();
   group.position.set(0, 0, zPos);
 
-  const zoneLengthWorld = 24;
   const dummy = new THREE.Object3D();
-
-  // Painted blue aid lane on right side of asphalt
-  const laneStrip = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.2, zoneLengthWorld),
-    new THREE.MeshBasicMaterial({ color: 0x0284c7, transparent: true, opacity: 0.45 })
-  );
-  laneStrip.rotation.x = -Math.PI / 2;
-  laneStrip.position.set(TRACK_WIDTH / 2 - 1.7, 0.016, 0);
-  group.add(laneStrip);
-
+  const tableCount = AID_SUB_TABLE_OFFSETS_M.length; // 4 distinct spaced sub-tables
   const tableX = TRACK_WIDTH / 2 + 0.85;
 
-  // Instanced Tables (5), Cloths (5), Cups (35), Volunteers (5), Tent Poles (8), Tent Roofs (2)
-  const tableInst = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1.1, 0.12, 3.4),
-    new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }),
-    5
-  );
-  const clothInst = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1.06, 0.85, 3.32),
-    new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
-    5
-  );
-  const cupInst = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.06, 0.045, 0.15, 6),
-    new THREE.MeshLambertMaterial({ color: 0xf8fafc }),
-    35
-  );
-  const volBodyInst = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.45, 0.85, 0.35),
-    new THREE.MeshLambertMaterial({ color: 0x38bdf8 }),
-    5
-  );
-  const volHeadInst = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.18, 6, 5),
-    new THREE.MeshLambertMaterial({ color: 0xf1c27d }),
-    5
-  );
+  // 4 clearly separated painted blue capture strips + 4 tables + 4 cloths + 20 cups + 4 volunteers + 4 mini-canopies
+  const laneInst = new THREE.InstancedMesh(shared.laneStripGeo, shared.laneStripMat, tableCount);
+  const tableInst = new THREE.InstancedMesh(shared.tableGeo, shared.tableMat, tableCount);
+  const clothInst = new THREE.InstancedMesh(shared.clothGeo, shared.clothMat, tableCount);
+  const cupInst = new THREE.InstancedMesh(shared.cupGeo, shared.cupMat, tableCount * 5);
+  const volBodyInst = new THREE.InstancedMesh(shared.volBodyGeo, shared.volBodyMat, tableCount);
+  const volHeadInst = new THREE.InstancedMesh(shared.volHeadGeo, shared.volHeadMat, tableCount);
+  const roofInst = new THREE.InstancedMesh(shared.roofGeo, shared.roofMat, tableCount);
+  const poleInst = new THREE.InstancedMesh(shared.poleGeo, shared.poleMat, tableCount * 4);
 
-  let tIdx = 0;
   let cIdx = 0;
-  for (let i = -2; i <= 2; i++) {
-    const tz = i * 4.2;
+  let pIdx = 0;
 
-    dummy.position.set(tableX, 0.92, tz);
-    dummy.rotation.set(0, 0, 0);
+  for (let i = 0; i < tableCount; i++) {
+    // Sub-table local Z relative to stationZ (forward is -Z)
+    const tz = -AID_SUB_TABLE_OFFSETS_M[i] * WORLD_Z_PER_METER;
+
+    // Individual blue capture zone strip on right lane for this sub-table
+    dummy.position.set(TRACK_WIDTH / 2 - 1.7, 0.016, tz);
+    dummy.rotation.set(-Math.PI / 2, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
-    tableInst.setMatrixAt(tIdx, dummy.matrix);
+    laneInst.setMatrixAt(i, dummy.matrix);
+
+    // Table top & cloth
+    dummy.rotation.set(0, 0, 0);
+    dummy.position.set(tableX, 0.92, tz);
+    dummy.updateMatrix();
+    tableInst.setMatrixAt(i, dummy.matrix);
 
     dummy.position.set(tableX, 0.44, tz);
     dummy.updateMatrix();
-    clothInst.setMatrixAt(tIdx, dummy.matrix);
+    clothInst.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(tableX + 1.0, 1.05, tz);
+    // Volunteer behind each table
+    dummy.position.set(tableX + 0.95, 1.05, tz);
     dummy.updateMatrix();
-    volBodyInst.setMatrixAt(tIdx, dummy.matrix);
+    volBodyInst.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(tableX + 1.0, 1.66, tz);
+    dummy.position.set(tableX + 0.95, 1.66, tz);
     dummy.updateMatrix();
-    volHeadInst.setMatrixAt(tIdx, dummy.matrix);
+    volHeadInst.setMatrixAt(i, dummy.matrix);
 
-    for (let c = -3; c <= 3; c++) {
-      dummy.position.set(tableX - 0.25, 1.05, tz + c * 0.42);
+    // 5 paper cups lined along each table
+    for (let c = -2; c <= 2; c++) {
+      dummy.position.set(tableX - 0.25, 1.05, tz + c * 0.44);
       dummy.updateMatrix();
       cupInst.setMatrixAt(cIdx++, dummy.matrix);
     }
 
-    tIdx++;
-  }
-  tableInst.instanceMatrix.needsUpdate = true;
-  clothInst.instanceMatrix.needsUpdate = true;
-  cupInst.instanceMatrix.needsUpdate = true;
-  volBodyInst.instanceMatrix.needsUpdate = true;
-  volHeadInst.instanceMatrix.needsUpdate = true;
-  group.add(tableInst, clothInst, cupInst, volBodyInst, volHeadInst);
-
-  // Two canopy tents (instanced roofs & poles)
-  const roofInst = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(2.6, 1.1, 4),
-    new THREE.MeshLambertMaterial({ color: 0x0284c7 }),
-    2
-  );
-  const poleInst = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.05, 0.05, 2.6, 5),
-    new THREE.MeshLambertMaterial({ color: 0xf1f5f9 }),
-    8
-  );
-  let rIdx = 0;
-  let pIdx = 0;
-  for (const tz of [-5.5, 5.5]) {
-    dummy.position.set(tableX + 1.5, 3.1, tz);
+    // Individual canopy tent over each separated table
+    dummy.position.set(tableX + 1.15, 2.9, tz);
     dummy.rotation.set(0, Math.PI / 4, 0);
     dummy.updateMatrix();
-    roofInst.setMatrixAt(rIdx++, dummy.matrix);
+    roofInst.setMatrixAt(i, dummy.matrix);
 
     dummy.rotation.set(0, 0, 0);
-    for (const dx of [-1.4, 1.4]) {
-      for (const dz of [-1.4, 1.4]) {
-        dummy.position.set(tableX + 1.5 + dx, 1.3, tz + dz);
+    for (const dx of [-1.1, 1.1]) {
+      for (const dz of [-1.1, 1.1]) {
+        dummy.position.set(tableX + 1.15 + dx, 1.22, tz + dz);
         dummy.updateMatrix();
         poleInst.setMatrixAt(pIdx++, dummy.matrix);
       }
     }
   }
+
+  laneInst.instanceMatrix.needsUpdate = true;
+  tableInst.instanceMatrix.needsUpdate = true;
+  clothInst.instanceMatrix.needsUpdate = true;
+  cupInst.instanceMatrix.needsUpdate = true;
+  volBodyInst.instanceMatrix.needsUpdate = true;
+  volHeadInst.instanceMatrix.needsUpdate = true;
   roofInst.instanceMatrix.needsUpdate = true;
   poleInst.instanceMatrix.needsUpdate = true;
-  group.add(roofInst, poleInst);
 
-  // Overhead roadside aid sign
-  const signTex = createSignTexture('TIẾP NƯỚC', `TRẠM ${kmLabel}`, '#0284c7', '#ffffff', '#e0f2fe', 384, 192);
-  const sideMat = new THREE.MeshLambertMaterial({ color: 0x0284c7 });
+  group.add(laneInst, tableInst, clothInst, cupInst, volBodyInst, volHeadInst, roofInst, poleInst);
+
+  // Station entry sign right ahead of Table 1/4
+  const signTex = createSignTexture('TIẾP NƯỚC', `TRẠM ${kmLabel} • 4 BÀN`, '#0284c7', '#ffffff', '#e0f2fe', 384, 192);
   const faceMat = new THREE.MeshBasicMaterial({ map: signTex });
-  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.2, 0.16), [
-    sideMat,
-    sideMat,
-    sideMat,
-    sideMat,
+  const signBoard = new THREE.Mesh(shared.signBoardGeo, [
+    shared.signSideMat,
+    shared.signSideMat,
+    shared.signSideMat,
+    shared.signSideMat,
     faceMat,
     faceMat,
   ]);
-  signBoard.position.set(tableX + 0.8, 3.4, 10.5);
+  signBoard.position.set(tableX + 0.8, 3.35, 14.5);
   group.add(signBoard);
 
   scene.add(group);
@@ -409,8 +429,8 @@ function buildBarriers(scene: THREE.Scene, startZ: number, totalSpan: number): v
   for (let i = 0; i < count; i++) {
     const z = startZ - 10 - i * step;
     for (const side of [-1, 1]) {
-      // Leave open gap on right side at aid stations
-      if (side === 1 && aidZs.some((az) => Math.abs(z - az) < 14)) {
+      // Leave open gap on right side covering all 4 separated sub-tables (+15 .. -24 around stationZ)
+      if (side === 1 && aidZs.some((az) => z <= az + 15 && z >= az - 24)) {
         dummy.position.set(0, -10, 0);
         dummy.scale.set(0.001, 0.001, 0.001);
         dummy.updateMatrix();

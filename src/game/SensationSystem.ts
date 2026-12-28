@@ -45,6 +45,7 @@ export class SensationSystem {
   private hasHeavyLegs = false;
   private sideStitchTimer = 0;
   private distSinceLastDrinkM = 0;
+  private hydrationGraceTimer = 0; // 18s protection after successful water grab so Khô cổ never re-rolls immediately
 
   // Periodic probabilistic roll accumulator (rolls at 2 Hz for clean deterministic feel)
   private rollAccum = 0;
@@ -84,6 +85,7 @@ export class SensationSystem {
     this.hasHeavyLegs = false;
     this.sideStitchTimer = 0;
     this.distSinceLastDrinkM = 0;
+    this.hydrationGraceTimer = 0;
 
     this.rollAccum = 0;
     this.lastSpeedMps = 0;
@@ -111,8 +113,10 @@ export class SensationSystem {
   }
 
   public notifyWaterGrabbed(currentSpeedMps: number): void {
+    // Immediately clear Khô cổ, reset thirst distance, and grant 18s hydration grace period
     this.hasDryThroat = false;
     this.distSinceLastDrinkM = 0;
+    this.hydrationGraceTimer = 18.0;
 
     // Low-probability side stitch if grabbing water while sprinting hard (> 4.45 m/s)
     if (currentSpeedMps > 4.45 && this.cdSideStitch <= 0 && Math.random() < 0.22) {
@@ -167,6 +171,10 @@ export class SensationSystem {
     if (this.cdDistracted > 0) this.cdDistracted = Math.max(0, this.cdDistracted - realDt);
     if (this.cdSideStitch > 0) this.cdSideStitch = Math.max(0, this.cdSideStitch - realDt);
     if (this.sideStitchTimer > 0) this.sideStitchTimer = Math.max(0, this.sideStitchTimer - realDt);
+    if (this.hydrationGraceTimer > 0) {
+      this.hydrationGraceTimer = Math.max(0, this.hydrationGraceTimer - realDt);
+      this.hasDryThroat = false;
+    }
 
     this.distSinceLastDrinkM += distanceDeltaM;
     this.quietRoadSec += realDt;
@@ -260,8 +268,8 @@ export class SensationSystem {
         }
       }
 
-      // 4. Roll `Khô cổ` (Dry Throat) after missing water or long stretch without drinking
-      if (!this.hasDryThroat) {
+      // 4. Roll `Khô cổ` (Dry Throat) ONLY when outside post-drink grace period
+      if (!this.hasDryThroat && this.hydrationGraceTimer <= 0) {
         const dryProb =
           missedAidStations > 0
             ? 0.16 + missedAidStations * 0.12
@@ -345,9 +353,9 @@ export class SensationSystem {
     }
 
     if (this.hasDryThroat) {
-      paceBiasMps -= 0.035;
-      fatigueMult *= 1.08;
-      extraCardiacDriftBpm += 3.5;
+      // Dehydration HR drift, stamina & fatigue penalties are applied uniformly inside
+      // AbsolutePhysiologyModel via BALANCE_CONFIG.dehydrationPenaltyMult (no double-counting).
+      paceBiasMps -= 0.045;
     }
 
     if (this.hasHeavyLegs) {
@@ -358,7 +366,7 @@ export class SensationSystem {
     if (hasSideStitch) {
       paceBiasMps -= 0.13;
       headBobMult *= 1.15;
-      if (currentSpeedMps > 3.75) {
+      if (currentSpeedMps > 4.25) {
         staminaDrainMult *= 1.18;
       }
     }
