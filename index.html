@@ -11,10 +11,10 @@
     <!-- ========================================================= -->
     <div id="canvas-container" class="fixed inset-0 w-full h-full"></div>
 
-    <!-- Optional Diagnostic FPS Counter (Shown ONLY when ?fps=1 in URL) -->
+    <!-- Optional Diagnostic FPS Counter (Shown ONLY when ?fps=1; centered cleanly below Rank) -->
     <div
       id="fps-counter"
-      class="hidden fixed top-3 left-3 z-40 px-2.5 py-0.5 rounded-md bg-slate-950/75 text-emerald-300 font-mono text-[11px] font-bold tabular-nums pointer-events-none"
+      class="hidden fixed top-11 left-1/2 -translate-x-1/2 z-40 px-2 py-0.5 rounded-md bg-slate-950/75 text-emerald-300 font-mono text-[10px] font-bold tabular-nums pointer-events-none"
     >
       FPS: --
     </div>
@@ -561,10 +561,10 @@
         </div>
       </div>
 
-      <!-- Bottom Left: Round AMOLED GPS Running Watch (3-Tier Red Crosshair + Bottom 5-Zone HR Arc, No Logo) -->
+      <!-- Top Left: Round AMOLED GPS Running Watch (3-Tier Red Crosshair + Bottom 5-Zone HR Arc, No Logo) -->
       <div
         id="watch-hud"
-        class="watch-shell absolute bottom-3 left-3 sm:bottom-5 sm:left-5 overflow-hidden flex flex-col items-center justify-center"
+        class="watch-shell absolute top-2.5 left-2.5 sm:top-4 sm:left-4 overflow-hidden flex flex-col items-center justify-center"
       >
         <!-- Bottom Curved 5-Zone HR Arc (Lightweight SVG along bottom rim) -->
         <svg viewBox="0 0 200 200" class="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true">
@@ -624,6 +624,14 @@
         </div>
       </div>
 
+      <!-- Bottom Left: Blank Minimalist 2D Canvas Minimap (Compass B/Đ/N/T + Route + 3 Water + Dots + Wind) -->
+      <div
+        id="minimap-hud"
+        class="minimap-shell absolute bottom-2.5 left-2.5 sm:bottom-4 sm:left-4 overflow-hidden flex items-center justify-center"
+      >
+        <canvas id="hud-minimap-canvas" width="146" height="146" class="w-full h-full block"></canvas>
+      </div>
+
       <!-- Bottom Right: Subjective Body Sensation Area (Completely Separate from Watch) -->
       <div
         id="sensation-hud"
@@ -673,10 +681,10 @@
         </div>
       </div>
 
-      <!-- Mobile Landscape Touch Controls (Positioned cleanly ABOVE watch & sensation HUD) -->
-      <div class="touch-only pointer-events-auto fixed inset-x-0 bottom-[calc(clamp(146px,36vh,184px)+20px)] px-4 items-end justify-between">
-        <!-- Left Side: Steer Left / Right (Above Round Watch) -->
-        <div class="flex items-center gap-2.5">
+      <!-- Mobile Landscape Touch Controls (Never overlaps Top-Left Watch, Bottom-Left Minimap, or Sensation HUD) -->
+      <div class="touch-only pointer-events-auto fixed bottom-3 left-[calc(clamp(106px,27vh,146px)+18px)] right-3.5 items-end justify-between">
+        <!-- Left Side: Steer Left / Right (Right next to Bottom-Left Minimap) -->
+        <div class="flex items-center gap-2">
           <button
             id="touch-left"
             type="button"
@@ -695,8 +703,8 @@
           </button>
         </div>
 
-        <!-- Right Side: Water / Cam / Pace Up & Down (Above Sensation Area) -->
-        <div class="flex items-end gap-2">
+        <!-- Right Side: Water / Cam / Pace Up & Down (Positioned cleanly ABOVE Sensation HUD) -->
+        <div class="flex items-end gap-2 mb-[102px]">
           <button
             id="touch-water"
             type="button"
@@ -729,6 +737,75 @@
               ▼
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- 6B. PRE-RACE BRIEFING MODAL (NO backdrop-filter blur!)    -->
+    <!-- ========================================================= -->
+    <div id="screen-briefing" class="fixed inset-0 z-30 hidden items-center justify-center bg-slate-950/60 p-3 sm:p-5">
+      <div id="briefing-card" class="poly-card rounded-3xl w-full max-w-2xl p-4 sm:p-5 flex flex-col gap-3">
+        <!-- Header: Tournament + Scale & Player Daily VO2max -->
+        <div class="flex items-center justify-between gap-3 pb-2 border-b-2 border-slate-200">
+          <div>
+            <div class="text-[10px] font-black uppercase tracking-widest text-sky-600">Thông tin trước xuất phát</div>
+            <h2 id="briefing-title" class="text-base sm:text-xl font-black text-slate-900">Giải Phong trào • Quy mô Trung bình</h2>
+          </div>
+          <div class="rounded-2xl bg-indigo-50 border-2 border-slate-900 px-3 py-1.5 text-right shrink-0">
+            <div class="text-[9px] font-extrabold uppercase tracking-wider text-indigo-700">VO2max hôm nay</div>
+            <div id="briefing-vo2" class="text-lg sm:text-xl font-black text-indigo-950 tabular-nums leading-tight">61.4</div>
+          </div>
+        </div>
+
+        <!-- Main Horizontal Grid: Conditions (Left) + Oriented Minimap Preview (Right) -->
+        <div class="grid grid-cols-[1fr_140px] sm:grid-cols-[1fr_168px] gap-3 items-center">
+          <div class="flex flex-col gap-2">
+            <!-- Weather & Wind 2-card row -->
+            <div class="grid grid-cols-2 gap-2">
+              <div class="rounded-2xl bg-slate-100 border-2 border-slate-900 p-2.5">
+                <div class="text-[9px] font-black uppercase tracking-wider text-slate-500">Thời tiết</div>
+                <div id="briefing-weather-label" class="text-sm sm:text-base font-black text-slate-900 mt-0.5">Mát mẻ</div>
+                <div id="briefing-weather-metrics" class="text-[11px] font-bold text-slate-600 tabular-nums mt-0.5">19°C • 52% ẩm</div>
+              </div>
+              <div class="rounded-2xl bg-slate-100 border-2 border-slate-900 p-2.5">
+                <div class="text-[9px] font-black uppercase tracking-wider text-slate-500">Gió &amp; Tuyến đường</div>
+                <div id="briefing-wind-label" class="text-sm sm:text-base font-black text-slate-900 mt-0.5">Đông Bắc • 14 km/h</div>
+                <div id="briefing-route-label" class="text-[11px] font-bold text-slate-600 mt-0.5">Đường chạy hướng Bắc</div>
+              </div>
+            </div>
+
+            <!-- Practical 1-line tactical note -->
+            <div class="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] sm:text-xs font-bold text-amber-950 leading-snug">
+              <span id="briefing-hint">Thời tiết mát mẻ — điều kiện lý tưởng để giữ nhịp.</span>
+            </div>
+          </div>
+
+          <!-- Right: Oriented Blank Minimap Preview -->
+          <div class="flex flex-col items-center gap-1">
+            <div class="w-[132px] h-[132px] sm:w-[156px] sm:h-[156px] rounded-2xl bg-slate-950 border-2 border-slate-900 overflow-hidden">
+              <canvas id="briefing-minimap-canvas" width="156" height="156" class="w-full h-full block"></canvas>
+            </div>
+            <span class="text-[9.5px] font-bold text-slate-500">Tuyến 5km • 3 trạm nước</span>
+          </div>
+        </div>
+
+        <!-- Bottom Action Bar -->
+        <div class="grid grid-cols-[120px_1fr] sm:grid-cols-[140px_1fr] gap-2.5 pt-0.5">
+          <button
+            id="btn-briefing-back"
+            type="button"
+            class="poly-btn-light py-2.5 rounded-2xl text-xs sm:text-sm font-black cursor-pointer"
+          >
+            ← Quay lại
+          </button>
+          <button
+            id="btn-briefing-start"
+            type="button"
+            class="poly-btn-primary py-2.5 rounded-2xl text-sm sm:text-base font-black tracking-wide uppercase cursor-pointer"
+          >
+            Bắt đầu chạy
+          </button>
         </div>
       </div>
     </div>
@@ -803,7 +880,8 @@
                   <tr class="text-[10px] text-slate-500">
                     <th class="py-1.5 px-2 text-left font-bold">Hạng</th>
                     <th class="py-1.5 px-2 text-left font-bold">Tên VĐV</th>
-                    <th class="py-1.5 px-2 text-center font-bold">Trình độ</th>
+                    <th class="py-1.5 px-1.5 text-center font-bold">Trình độ</th>
+                    <th class="py-1.5 px-1.5 text-right font-bold">VO2</th>
                     <th class="py-1.5 px-2 text-right font-bold">Thời gian</th>
                     <th class="py-1.5 px-2 text-right font-bold">Pace TB</th>
                   </tr>

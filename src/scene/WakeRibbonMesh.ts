@@ -5,6 +5,7 @@ import { computeWakeMetrics } from '../game/AerodynamicsSystem';
 const VERTEX_SHADER = /* glsl */ `
   uniform float uLength;
   uniform float uTime;
+  uniform float uSkewRatio;
   varying vec2 vUv;
 
   void main() {
@@ -15,9 +16,10 @@ const VERTEX_SHADER = /* glsl */ `
     float u = uv.y;
     float side = sign(pos.x); // -1.0 left ribbon, +1.0 right ribbon
 
-    // Subtle longitudinal stretch + smooth outward V-flare matching AerodynamicsSystem
+    // Subtle longitudinal stretch + outward V-flare + crosswind lateral skew!
     float zOffset = 0.24 + u * uLength;
-    float centerOffset = (${AERO_SHOULDER_X.toFixed(3)} + u * ${AERO_FLARE_X.toFixed(3)}) * side;
+    float skewX = zOffset * uSkewRatio;
+    float centerOffset = (${AERO_SHOULDER_X.toFixed(3)} + u * ${AERO_FLARE_X.toFixed(3)}) * side + skewX;
 
     // Gentle organic air wave, slightly livelier in the turbulent tail (u > 0.65)
     float tailFactor = smoothstep(0.55, 1.0, u);
@@ -125,6 +127,7 @@ export class WakeRibbonMesh {
         uLength: { value: 0 },
         uOpacity: { value: 0 },
         uTime: { value: Math.random() * 20 },
+        uSkewRatio: { value: 0 },
       },
       transparent: true,
       blending: THREE.NormalBlending,
@@ -138,7 +141,7 @@ export class WakeRibbonMesh {
     this.mesh.frustumCulled = false;
   }
 
-  public update(realDt: number, speedMps: number, allowVisible = true): void {
+  public update(realDt: number, speedMps: number, allowVisible = true, wakeSkewRatio = 0): void {
     if (!allowVisible) {
       this.currentOpacity = 0;
       this.mesh.visible = false;
@@ -163,6 +166,7 @@ export class WakeRibbonMesh {
     this.mesh.visible = true;
     this.material.uniforms.uOpacity.value = this.currentOpacity;
     this.material.uniforms.uLength.value = Math.max(1.2, this.currentLength);
+    this.material.uniforms.uSkewRatio.value = wakeSkewRatio;
     this.material.uniforms.uTime.value += realDt * (0.8 + speedMps * 0.25);
   }
 

@@ -1,6 +1,42 @@
-import { BotSkillId, BotTierId } from '../types';
+import { BotSkillId, BotTierId, CompassDirectionId, WeatherTypeId } from '../types';
 
 export type SkillLoadoutRates = Record<BotSkillId, number>;
+
+export interface VO2maxTierDist {
+  mean: number;
+  stdDev: number;
+  min: number;
+  max: number;
+}
+
+export interface WeatherPresetSpec {
+  id: WeatherTypeId;
+  label: string;
+  weight: number;
+  tempMinC: number;
+  tempMaxC: number;
+  humidityMinPct: number;
+  humidityMaxPct: number;
+  cardiacDriftMult: number;
+  staminaBaseMult: number;
+  dryThroatProbMult: number;
+  wetTurnPenaltyMult: number;
+  wetAccelCostMult: number;
+  skyHex: number;
+  fogHex: number;
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  hemiIntensity: number;
+  sunHex: number;
+  sunIntensity: number;
+}
+
+export interface CompassDirectionSpec {
+  id: CompassDirectionId;
+  shortLabel: string;
+  fullLabel: string;
+  bearingDeg: number; // 0 = North, 90 = East, 180 = South, 270 = West
+}
 
 /**
  * Central Gameplay Balance Configuration (Single Source of Truth).
@@ -130,7 +166,7 @@ export const BALANCE_CONFIG = {
     chaseSurgePaceSec: 205, // ~3:25 /km closing push when stamina reserve allows
 
     /** Anti-pileup formation spacing (safe outside COLLISION_RADIUS_M=2.6m & X=0.62m, inside slipstream!) */
-    columnSpacingM: 3.8, // ~1.06 world m behind runner ahead -> dead center of draft pocket, zero bump
+    columnSpacingM: 4.3, // ~1.20 world m behind runner ahead -> safe follow gap + clean slipstream pocket!
     columnLateralOffsetX: 1.45, // 2 clean staggered trains (> 2 * COLLISION_RADIUS_X)
 
     /** Dynamic drop conditions from Lead Pack -> Chase Pack / Solo */
@@ -303,6 +339,228 @@ export const BALANCE_CONFIG = {
     strongAmateurContenderMaxCount: 2,
     strongAmateurContenderSkillRate: 0.76,
   },
+
+  // ---------------- 10. GAUSSIAN OVERLAPPING VO2MAX SYSTEM (VO2MAX_CONFIG) ----------------
+  vo2max: {
+    /**
+     * Bell-curve (truncated normal) VO2max distributions per tier with realistic overlap.
+     * Elite (mean 62.5) vs Semi-Pro (mean 59.8) overlap cleanly across [60.0 – 62.5]
+     * so top Semi-Pro bots can go toe-to-toe with lower/mid Elites (~10–12s avg 5km gap!).
+     */
+    tiers: {
+      elite: { mean: 62.5, stdDev: 1.4, min: 60.0, max: 65.5 },
+      semi_pro: { mean: 59.8, stdDev: 1.5, min: 57.0, max: 62.5 },
+      strong_amateur: { mean: 51.5, stdDev: 2.4, min: 47.0, max: 56.5 },
+      amateur: { mean: 43.5, stdDev: 2.6, min: 38.5, max: 48.5 },
+      newbie: { mean: 35.5, stdDev: 2.5, min: 31.0, max: 40.5 },
+    } as Record<BotTierId, VO2maxTierDist>,
+
+    /**
+     * Piecewise-linear VO2max -> sustainable Zone 4 pace (sec/km) reference knots (descending VO2max).
+     * Calibrated so Elite mean (62.5 -> 3:18/km) vs Semi-Pro mean (59.8 -> ~3:20.4/km) differs by
+     * ~2.4 sec/km (~10–12s over 5km!), while keeping Strong Amateur (3:56), Amateur (4:45), Newbie (6:10).
+     */
+    paceCurveKnots: [
+      [66.5, 190.0],
+      [65.0, 193.0], // ~3:13 /km
+      [62.5, 198.0], // ~3:18 /km (Elite mean)
+      [59.8, 200.4], // ~3:20.4 /km (Semi-Pro mean: ~2.4s/km = ~12s over 5km behind Elite!)
+      [57.0, 205.5], // ~3:25.5 /km
+      [51.5, 236.0], // ~3:56 /km (Strong Amateur mean)
+      [43.5, 285.0], // ~4:45 /km (Amateur mean)
+      [35.5, 370.0], // ~6:10 /km (Newbie mean)
+      [30.0, 445.0], // ~7:25 /km
+    ] as readonly (readonly [number, number])[],
+
+    /** Player race-day VO2max roll offsets relative to actual `top1Tier` average VO2max in the race */
+    playerRoll: {
+      meanOffsetFromTop1: -0.45, // Slightly below top1 mean on average -> exciting fight
+      stdDevTopTier: 1.05, // Elite / Semi-Pro races: swings from "heavy legs" to "flying day"
+      stdDevLowerTier: 1.45, // Strong Amateur / Amateur races: wider natural spread
+      minOffsetTopTier: -2.2, // Floor ~2.2 VO2max below top1 mean (~strong top2 level)
+      maxOffsetTopTier: 1.2, // Ceiling ~1.2 VO2max above top1 mean ("flying day"!)
+      minOffsetLowerTier: -2.8,
+      maxOffsetLowerTier: 1.6,
+    },
+  },
+
+  // ---------------- 11. GOLDEN CONTENDERS ("GƯƠNG MẶT VÀNG") (GOLDEN_CONTENDER_CONFIG) ----------------
+  goldenContender: {
+    /** Roll probabilities for total Golden Contenders (always includes Player + 1..4 top Bots) */
+    countWeights: {
+      2: 0.10, // ~10%: Player + 1 Bot
+      3: 0.25, // ~25%: Player + 2 Bots
+      4: 0.35, // ~35%: Player + 3 Bots
+      5: 0.30, // ~30%: Player + 4 Bots
+    },
+    /** Strict max theoretical 5km gap (seconds) between highest & lowest Golden Contender VO2max */
+    maxTheoretical5kGapSec: 2.8, // Guarantees <= 3.0s theoretical 5km difference across ALL tiers!
+    /** Minimum VO2max margin below lowest Golden Contender that every non-Golden Bot is capped to */
+    nonGoldenMarginVO2: 0.5,
+  },
+
+  // ---------------- 12. ACTIVE SPATIAL COLLISION AVOIDANCE (BOT_AVOIDANCE_CONFIG) ----------------
+  botAvoidance: {
+    /** Keep natural start-line jostling for 0..150m; activate full spatial avoidance past 150m */
+    startPhaseMeters: 150,
+    /** Forward lookahead window in world meters (~2.5–6.5m -> converted to race meters via WORLD_Z_PER_METER) */
+    forwardLookaheadWorldM: 5.8,
+    /** Minimum safe longitudinal follow gap in world meters (~1.1–1.4m behind slower runner ahead) */
+    safeFollowGapWorldM: 1.28,
+    /** Lateral half-width (meters) considered blocking the bot's current running lane */
+    sameLaneHalfWidthX: 0.92,
+    /** Lateral overtake step (meters) when shifting into a clean adjacent lane */
+    overtakeShiftX: 1.55,
+    /** Blind-spot longitudinal zone in world meters checked before ANY lateral lane change */
+    blindSpotBehindWorldM: 1.55,
+    blindSpotAheadWorldM: 2.1,
+    /** Lateral safety clearance (meters) required in destination lane before steering over */
+    sideClearanceX: 1.18,
+    /** Avoidance compliance probability by tier (open road vs crowded aid-station zone) */
+    complianceOpenRoad: {
+      elite: 0.995,
+      semi_pro: 0.99,
+      strong_amateur: 0.96,
+      amateur: 0.94,
+      newbie: 0.91,
+    } as Record<BotTierId, number>,
+    complianceNearStation: {
+      elite: 0.99,
+      semi_pro: 0.985,
+      strong_amateur: 0.92,
+      amateur: 0.89,
+      newbie: 0.85,
+    } as Record<BotTierId, number>,
+  },
+
+  // ---------------- 13. REALISTIC WEATHER SYSTEM (WEATHER_CONFIG) ----------------
+  weather: {
+    presets: {
+      cool_clear: {
+        id: 'cool_clear',
+        label: 'Mát mẻ',
+        weight: 0.30,
+        tempMinC: 16,
+        tempMaxC: 21,
+        humidityMinPct: 45,
+        humidityMaxPct: 60,
+        cardiacDriftMult: 1.0,
+        staminaBaseMult: 1.0,
+        dryThroatProbMult: 1.0,
+        wetTurnPenaltyMult: 1.0,
+        wetAccelCostMult: 1.0,
+        skyHex: 0x7ac7f8,
+        fogHex: 0x7ac7f8,
+        hemiSkyHex: 0xf0f9ff,
+        hemiGroundHex: 0x5ca946,
+        hemiIntensity: 1.0,
+        sunHex: 0xfffbeb,
+        sunIntensity: 1.25,
+      },
+      harsh_sun: {
+        id: 'harsh_sun',
+        label: 'Nắng gắt',
+        weight: 0.26,
+        tempMinC: 31,
+        tempMaxC: 36,
+        humidityMinPct: 45,
+        humidityMaxPct: 65,
+        cardiacDriftMult: 1.30, // +30% Cardiac Drift (within 1.25–1.35x)
+        staminaBaseMult: 1.03,
+        dryThroatProbMult: 1.35, // +35% Khô cổ risk if skipping aid station (within 1.3–1.4x)
+        wetTurnPenaltyMult: 1.0,
+        wetAccelCostMult: 1.0,
+        skyHex: 0xefc97d, // Warm intense sunlit sky
+        fogHex: 0xf2cf8a,
+        hemiSkyHex: 0xfff7d6,
+        hemiGroundHex: 0x6ba644,
+        hemiIntensity: 1.12,
+        sunHex: 0xfff1b8,
+        sunIntensity: 1.48,
+      },
+      humid_muggy: {
+        id: 'humid_muggy',
+        label: 'Oi bức',
+        weight: 0.24,
+        tempMinC: 27,
+        tempMaxC: 32,
+        humidityMinPct: 80,
+        humidityMaxPct: 95,
+        cardiacDriftMult: 1.38, // Strong second-half Cardiac Drift (within 1.3–1.45x)
+        staminaBaseMult: 1.07, // Slightly heavier baseline stamina burn (within 1.05–1.1x)
+        dryThroatProbMult: 1.28,
+        wetTurnPenaltyMult: 1.0,
+        wetAccelCostMult: 1.0,
+        skyHex: 0x9eb8c7, // Hazy humid sky
+        fogHex: 0xa6beca,
+        hemiSkyHex: 0xe6eff4,
+        hemiGroundHex: 0x549346,
+        hemiIntensity: 0.94,
+        sunHex: 0xfef3c7,
+        sunIntensity: 1.02,
+      },
+      light_rain: {
+        id: 'light_rain',
+        label: 'Mưa nhẹ',
+        weight: 0.20,
+        tempMinC: 20,
+        tempMaxC: 25,
+        humidityMinPct: 85,
+        humidityMaxPct: 95,
+        cardiacDriftMult: 0.88, // Cooler air eases Cardiac Drift (within 0.85–0.9x)
+        staminaBaseMult: 1.0,
+        dryThroatProbMult: 0.82,
+        wetTurnPenaltyMult: 1.10, // Wet road makes sharp turns slightly heavier (1.08–1.12x)
+        wetAccelCostMult: 1.10, // Wet road slightly raises hard acceleration cost (1.08–1.12x)
+        skyHex: 0x7b8ea0, // Soft overcast slate (NO 3D rain particles!)
+        fogHex: 0x8295a7,
+        hemiSkyHex: 0xd0dce6,
+        hemiGroundHex: 0x457d3d,
+        hemiIntensity: 0.86,
+        sunHex: 0xe2e8f0,
+        sunIntensity: 0.76,
+      },
+    } as Record<WeatherTypeId, WeatherPresetSpec>,
+  },
+
+  // ---------------- 14. COMPASS WIND & CROSSWIND CLUSTERED DRAFTING (WIND_CONFIG) ----------------
+  wind: {
+    directions: [
+      { id: 'N', shortLabel: 'B', fullLabel: 'Bắc', bearingDeg: 0 },
+      { id: 'NE', shortLabel: 'ĐB', fullLabel: 'Đông Bắc', bearingDeg: 45 },
+      { id: 'E', shortLabel: 'Đ', fullLabel: 'Đông', bearingDeg: 90 },
+      { id: 'SE', shortLabel: 'ĐN', fullLabel: 'Đông Nam', bearingDeg: 135 },
+      { id: 'S', shortLabel: 'N', fullLabel: 'Nam', bearingDeg: 180 },
+      { id: 'SW', shortLabel: 'TN', fullLabel: 'Tây Nam', bearingDeg: 225 },
+      { id: 'W', shortLabel: 'T', fullLabel: 'Tây', bearingDeg: 270 },
+      { id: 'NW', shortLabel: 'TB', fullLabel: 'Tây Bắc', bearingDeg: 315 },
+    ] as readonly CompassDirectionSpec[],
+
+    minSpeedKmh: 4,
+    maxSpeedKmh: 24,
+    /** Open-air stamina penalty at max headwind (24 km/h) -> makes drafting massively valuable */
+    headwindMaxStaminaPenalty: 0.16,
+    /** Open-air stamina saving at max tailwind (24 km/h) */
+    tailwindMaxStaminaBonus: 0.10,
+    /** Subtle forward speed resistance/assist under headwind/tailwind */
+    headwindMaxSpeedPenalty: 0.022,
+    tailwindMaxSpeedBonus: 0.018,
+    /** Lateral wake skew (world m sideways per world m behind) at max crosswind (24 km/h) */
+    maxWakeSkewPerWorldM: 0.42,
+    /** Distance thresholds for merging nearby runners into one unified DraftingCluster */
+    clusterMergeX: 1.85,
+    clusterMergeWorldZ: 3.5,
+  },
+
+  // ---------------- 15. GRAPHICS PRESET (LOCKED LOW-SPEC; READY FOR FUTURE SETTINGS) ----------------
+  graphicsPreset: {
+    level: 'low' as 'low' | 'medium' | 'high',
+    /** Locked false on low-spec default; reserved for future Settings menu toggle */
+    weatherParticles: false,
+    skyAndLightTintOnly: true,
+    /** Maximum reusable pooled 3D cluster shadow meshes (zero runtime mesh creation) */
+    maxClusterShadowMeshes: 6,
+  },
 } as const;
 
 /** Convenience aliases to sub-blocks inside BALANCE_CONFIG */
@@ -312,13 +570,67 @@ export const SKILL_LOADOUT_CONFIG = BALANCE_CONFIG.skillLoadout;
 export const ELITE_PERSONALITY_CONFIG = BALANCE_CONFIG.elitePersonality;
 export const AMATEUR_RACE_SCALE_CONFIG = BALANCE_CONFIG.amateurRaceScale;
 export const DYNAMIC_PACK_AGGRESSION_CONFIG = BALANCE_CONFIG.dynamicPackAggression;
+export const VO2MAX_CONFIG = BALANCE_CONFIG.vo2max;
+export const GOLDEN_CONTENDER_CONFIG = BALANCE_CONFIG.goldenContender;
+export const BOT_AVOIDANCE_CONFIG = BALANCE_CONFIG.botAvoidance;
+export const WEATHER_CONFIG = BALANCE_CONFIG.weather;
+export const WIND_CONFIG = BALANCE_CONFIG.wind;
+export const GRAPHICS_PRESET = BALANCE_CONFIG.graphicsPreset;
 
 /**
- * Resolves the Player's sustainable Zone 4 pace (sec/km) anchored ~3–5s/km behind `top1Tier`.
+ * Box-Muller truncated normal sampler (called ONLY at race initialization, never in update()).
+ * Returns a realistic bell-curve value rounded to 1 decimal place inside [min, max].
+ */
+export function sampleTruncatedNormal(
+  mean: number,
+  stdDev: number,
+  min: number,
+  max: number
+): number {
+  let result = mean;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const u1 = Math.max(1e-7, Math.random());
+    const u2 = Math.random();
+    const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+    const candidate = mean + z * stdDev;
+    if (candidate >= min && candidate <= max) {
+      result = candidate;
+      break;
+    }
+    if (attempt === 11) {
+      result = Math.max(min, Math.min(max, candidate));
+    }
+  }
+  return Math.round(result * 10) / 10;
+}
+
+/**
+ * Single shared physiological conversion: VO2max -> Sustainable Zone 4 Pace (sec/km).
+ * Used identically by Player and ALL 5 Bot tiers.
+ */
+export function vo2maxToSustainablePaceSec(vo2max: number): number {
+  const knots = VO2MAX_CONFIG.paceCurveKnots;
+  if (vo2max >= knots[0][0]) return knots[0][1];
+  const lastIdx = knots.length - 1;
+  if (vo2max <= knots[lastIdx][0]) return knots[lastIdx][1];
+
+  for (let i = 0; i < lastIdx; i++) {
+    const [vHi, pHi] = knots[i];
+    const [vLo, pLo] = knots[i + 1];
+    if (vo2max <= vHi && vo2max >= vLo) {
+      const t = (vHi - vo2max) / (vHi - vLo);
+      return pHi + t * (pLo - pHi);
+    }
+  }
+  return knots[lastIdx][1];
+}
+
+/**
+ * Fallback helper resolving Player sustainable pace from a tier's mean VO2max.
  */
 export function resolvePlayerSustainablePaceSec(top1Tier: BotTierId): number {
-  const top1Pace = PHYSIOLOGY_TIERS[top1Tier].sustainablePaceSec;
-  return top1Pace + DYNAMIC_PACK_AGGRESSION_CONFIG.playerGapBehindTop1Sec;
+  const top1MeanVO2 = VO2MAX_CONFIG.tiers[top1Tier].mean;
+  return vo2maxToSustainablePaceSec(top1MeanVO2 + VO2MAX_CONFIG.playerRoll.meanOffsetFromTop1);
 }
 
 // Derived absolute speed constants (m/s) from BALANCE_CONFIG

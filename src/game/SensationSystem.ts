@@ -149,6 +149,7 @@ export class SensationSystem {
     missedAidStations: number;
     unattendedSec: number;
     playerAdjustingPace: boolean;
+    weatherDryThroatProbMult?: number;
   }): SensationEffects {
     const {
       realDt,
@@ -163,6 +164,7 @@ export class SensationSystem {
       missedAidStations,
       unattendedSec,
       playerAdjustingPace,
+      weatherDryThroatProbMult = 1.0,
     } = params;
 
     // Update cooldowns & timers
@@ -268,14 +270,15 @@ export class SensationSystem {
         }
       }
 
-      // 4. Roll `Khô cổ` (Dry Throat) ONLY when outside post-drink grace period
+      // 4. Roll `Khô cổ` (Dry Throat) ONLY when outside post-drink grace period (scaled by Weather heat/humidity)
       if (!this.hasDryThroat && this.hydrationGraceTimer <= 0) {
-        const dryProb =
+        const baseDryProb =
           missedAidStations > 0
             ? 0.16 + missedAidStations * 0.12
             : this.distSinceLastDrinkM > 1900
               ? 0.09
               : 0;
+        const dryProb = baseDryProb * weatherDryThroatProbMult;
         if (dryProb > 0 && Math.random() < dryProb) {
           this.hasDryThroat = true;
         }

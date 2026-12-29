@@ -38,6 +38,9 @@ export interface AbsolutePhysiologyStepParams {
   aeroStaminaMultOverride?: number;
   missedAidStations: number;
   isDehydrated: boolean;
+  weatherCardiacDriftMult?: number;
+  weatherStaminaBaseMult?: number;
+  windOpenAirStaminaMult?: number;
   extraStaminaMult?: number;
   extraFatigueMult?: number;
   accelStaminaCost: number;
@@ -196,6 +199,9 @@ export function stepAbsolutePhysiology(
     aeroZone,
     missedAidStations,
     isDehydrated,
+    weatherCardiacDriftMult = 1.0,
+    weatherStaminaBaseMult = 1.0,
+    windOpenAirStaminaMult = 1.0,
     extraStaminaMult = 1.0,
     extraFatigueMult = 1.0,
     accelStaminaCost,
@@ -226,9 +232,11 @@ export function stepAbsolutePhysiology(
   const dryThroatDrift = isDehydrated ? 3.0 * dehyMult : 0;
 
   const desiredDrift = clamp(
-    secondHalfProgress * 3.8 + (state.fatigue / 100) * 5.2 + missedDrift + dryThroatDrift,
+    (secondHalfProgress * 3.8 + (state.fatigue / 100) * 5.2) * weatherCardiacDriftMult +
+      missedDrift * Math.max(1.0, weatherCardiacDriftMult) +
+      dryThroatDrift,
     0,
-    21.5
+    24.0
   );
 
   // Hydration slows drift progression cleanly during the 18s buff window
@@ -273,7 +281,18 @@ export function stepAbsolutePhysiology(
       ? params.aeroStaminaMultOverride
       : getAeroStaminaMultiplier(aeroZone);
   const dehyStamMult = dehyActive ? 1 + 0.1 * dehyMult : 1.0; // ~1.18x when dehydrated
-  const totalStamMult = aeroStamMult * z5Now.staminaMult * dehyStamMult * extraStaminaMult;
+  // Drafting shields runner from most headwind resistance; open-air pays full wind stamina cost
+  const effectiveWindStamMult =
+    aeroZone === 'draft' && windOpenAirStaminaMult > 1.0
+      ? 1 + (windOpenAirStaminaMult - 1.0) * 0.22
+      : windOpenAirStaminaMult;
+  const totalStamMult =
+    aeroStamMult *
+    z5Now.staminaMult *
+    dehyStamMult *
+    weatherStaminaBaseMult *
+    effectiveWindStamMult *
+    extraStaminaMult;
 
   if (curveSpeedMps <= RECOVERY_PACE_SPEED_MPS) {
     // Recovery pace: actively restores stamina (reduced slightly if dehydrated)

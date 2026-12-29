@@ -4,7 +4,6 @@ import {
   ELITE_PERSONALITY_CONFIG,
   MAX_SPRINT_SPEED_MPS,
   PACK_CONFIG,
-  PHYSIOLOGY_TIERS,
   SKILL_LOADOUT_CONFIG,
 } from '../config/balanceConfig';
 import {
@@ -25,7 +24,9 @@ import {
   BOT_INCIDENT_MISSED_WATER,
   BOT_INCIDENT_ZONE5,
   BotTierId,
+  RelativeWindSample,
   RunnerState,
+  WeatherCondition,
 } from '../types';
 import { clamp, lerp } from '../utils';
 import {
@@ -35,8 +36,17 @@ import {
   stepAbsolutePhysiology,
 } from './AbsolutePhysiologyModel';
 import { AccelerationCostOutput, applyAccelerationCost } from './AccelerationCost';
-import { computeWakeMetrics, evaluateInstantAeroZone } from './AerodynamicsSystem';
+import {
+  computeWakeMetrics,
+  DraftingClusterSet,
+  evaluateInstantAeroZone,
+} from './AerodynamicsSystem';
 import { PackCoordinator, PackGuidanceOutput } from './PackCoordinator';
+import {
+  applyImmediateTailgateGuard,
+  evaluateSpatialAvoidance,
+  SpatialAvoidanceOutput,
+} from './SpatialAvoidance';
 import { applyLateralSteering, computeBotSteerInput } from './SteeringPhysics';
 
 const DECISION_TICK_S = 0.15; // ~6.6 Hz tactical/psychology tick per bot
@@ -234,8 +244,15 @@ export class BotPsychologyEngine {
     packDissolved: false,
   };
 
-  public reset(top1Tier: BotTierId = 'elite'): void {
-    this.packs.reset(top1Tier);
+  private readonly avoidScratch: SpatialAvoidanceOutput = {
+    targetX: 0,
+    desiredSpeedMps: 0,
+    laneOverridden: false,
+    speedYielded: false,
+  };
+
+  public reset(top1Tier: BotTierId = 'elite', leadReferencePaceSec?: number): void {
+    this.packs.reset(top1Tier, leadReferencePaceSec);
   }
 
   public update(
@@ -244,7 +261,10 @@ export class BotPsychologyEngine {
     raceTimeSec: number,
     bots: AIRunnerState[],
     allRunners: readonly RunnerState[],
-    baitEvent?: PlayerBaitEvent
+    baitEvent?: PlayerBaitEvent,
+    weather?: WeatherCondition,
+    relWind?: RelativeWindSample,
+    clusters?: DraftingClusterSet
   ): void {
     // 0. Update Pack Coordinator (~6.6 Hz throttled, zero GC) & Player Two-Way Bait Event
     this.packs.update(realDt, raceTimeSec, bots);
@@ -252,6 +272,15 @@ export class BotPsychologyEngine {
     if (baitEvent && baitEvent.type !== 'none') {
       this.evaluateBaitEvent(baitEvent, bots);
     }
+
+    const wetTurnMult = weather ? weather.wetTurnPenaltyMult : 1.0;
+    const wetAccelMult = weather ? weather.wetAccelCostMult : 1.0;
+    const weatherDriftMult = weather ? weather.cardiacDriftMult : 1.0;
+    const weatherStamMult = weather ? weather.staminaBaseMult : 1.0;
+    const windStamMult = relWind ? relWind.openAirStaminaMult : 1.0;
+    const windSpeedMult = relWind ? relWind.openAirSpeedMult : 1.0;
+    const wakeSkewRatio = relWind ? relWind.wakeSkewRatio : 0;
+    const draftEff = relWind ? relWind.draftEffectiveness : 1.0;
 
     for (let i = 0; i < bots.length; i++) {
       const bot = bots[i];
@@ -266,7 +295,7 @@ export class BotPsychologyEngine {
       bot.decisionTimer -= realDt;
       if (bot.decisionTimer <= 0) {
         bot.decisionTimer = DECISION_TICK_S + Math.random() * 0.03;
-        this.runBotDecisionTick(bot, raceTimeSec, allRunners);
+        this.runBotDecisionTick(bot, raceTimeSec, allRunners, wakeSkewRatio, draftEff, clusters);
       }
 
       // 2. Per-Frame Timers
@@ -289,23 +318,36 @@ export class BotPsychologyEngine {
         bot.laneDecisionCooldown = Math.max(0, bot.laneDecisionCooldown - realDt);
       }
 
-      // 3. Shared Lateral Steering Physics (identical inertia & maxLateralSpeed as Player)
+      // 3. Shared Lateral Steering Physics (identical inertia, wet-road grip & maxLateralSpeed as Player)
       const steerInput = computeBotSteerInput(bot.x, bot.targetX);
-      const steerOutcome = applyLateralSteering(bot, steerInput, realDt);
+      const steerOutcome = applyLateralSteering(bot, steerInput, realDt, wetTurnMult);
 
-      // 4. Shared Absolute Physiological Cap (with thin tier sustainablePaceSec) + Collision Slowdown
-      const tierSustPace = PHYSIOLOGY_TIERS[bot.tier].sustainablePaceSec;
+      // 4. Shared Absolute Physiological Cap using THIS bot's individual VO2max ceiling + Tailgate Guard (>150m)
+      const botSustPace = bot.sustainablePaceSec;
       const physCap = getAbsoluteMaxAchievableSpeed(
         bot.stamina,
         bot.fatigue,
         bot.bonked,
-        tierSustPace
+        botSustPace
       );
       const aeroSpeedMult =
-        bot.aeroZone === 'draft' ? 1.022 : bot.aeroZone === 'drag' ? 0.975 : 1.0;
+        bot.aeroZone === 'draft'
+          ? 1 + 0.022 * clamp(draftEff, 0, 1.3)
+          : bot.aeroZone === 'drag'
+            ? 0.975
+            : 1.0;
+      const effectiveWindSpeedMult =
+        bot.aeroZone === 'draft' && windSpeedMult < 1.0
+          ? 1 + (windSpeedMult - 1.0) * 0.25
+          : windSpeedMult;
       const collisionMult = bot.collisionSlowTimer > 0 ? COLLISION_SLOW_FACTOR : 1.0;
 
-      let effortTarget = Math.min(bot.desiredSpeedMps, physCap) * collisionMult;
+      const guardedDesiredSpeed = applyImmediateTailgateGuard(
+        bot,
+        bot.desiredSpeedMps,
+        allRunners
+      );
+      let effortTarget = Math.min(guardedDesiredSpeed, physCap) * collisionMult;
       if (bot.stationBrakeTimer > 0) {
         effortTarget *= 0.82;
       }
@@ -314,12 +356,19 @@ export class BotPsychologyEngine {
       const accelRate = effortTarget > prevEffort ? 3.0 : 4.0;
       const effortSpeed = lerp(prevEffort, effortTarget, Math.min(1, realDt * accelRate));
 
-      // Shared positive acceleration energy cost (scaled by BALANCE_CONFIG.accelCostMult)
-      const accelCost = applyAccelerationCost(effortSpeed, prevEffort, realDt, this.accelScratch);
+      // Shared positive acceleration energy cost (scaled by BALANCE_CONFIG.accelCostMult * wet road factor)
+      const accelCost = applyAccelerationCost(
+        effortSpeed,
+        prevEffort,
+        realDt,
+        this.accelScratch,
+        wetAccelMult
+      );
       bot.prevEffortSpeedMps = effortSpeed;
 
-      // Actual forward progress suffers 4–6% turning dip & receives aero vacuum/drag speed effect
-      bot.speedMps = effortSpeed * aeroSpeedMult * steerOutcome.forwardSpeedFactor;
+      // Actual forward progress suffers turning dip & receives aero vacuum/drag + headwind/tailwind effect
+      bot.speedMps =
+        effortSpeed * aeroSpeedMult * effectiveWindSpeedMult * steerOutcome.forwardSpeedFactor;
 
       const distDelta = bot.speedMps * raceDt;
       bot.distanceM += distDelta;
@@ -329,7 +378,7 @@ export class BotPsychologyEngine {
         bot.firstHalfSplitTimeSec = raceTimeSec;
       }
 
-      // 5. Shared Absolute Elite Physiology Step (100% identical function to Player!)
+      // 5. Shared Absolute Elite Physiology Step (100% identical Weather & Wind effects as Player!)
       const p = this.physScratch;
       p.stamina = bot.stamina;
       p.fatigue = bot.fatigue;
@@ -346,10 +395,13 @@ export class BotPsychologyEngine {
           distanceDeltaM: distDelta,
           distanceM: bot.distanceM,
           effortSpeedMps: effortSpeed,
-          sustainablePaceSec: tierSustPace,
+          sustainablePaceSec: botSustPace,
           aeroZone: bot.aeroZone,
           missedAidStations: bot.missedStations,
           isDehydrated: bot.missedStations > 0,
+          weatherCardiacDriftMult: weatherDriftMult,
+          weatherStaminaBaseMult: weatherStamMult,
+          windOpenAirStaminaMult: windStamMult,
           accelStaminaCost: accelCost.staminaCost,
           accelFatigueCost: accelCost.fatigueCost,
           accelHrBoostBpm: accelCost.hrBoostBpm,
@@ -452,7 +504,10 @@ export class BotPsychologyEngine {
   private runBotDecisionTick(
     bot: AIRunnerState,
     raceTimeSec: number,
-    allRunners: readonly RunnerState[]
+    allRunners: readonly RunnerState[],
+    wakeSkewRatio = 0,
+    draftEffectiveness = 1.0,
+    clusters?: DraftingClusterSet
   ): void {
     const progress = clamp(bot.distanceM / RACE_DISTANCE_M, 0, 1);
     const sk = bot.skills;
@@ -467,11 +522,17 @@ export class BotPsychologyEngine {
     const effectiveStationDisc = sk.includes('station_discipline') && !fl.includes('station_panic');
     const hasStationPanic = fl.includes('station_panic');
 
-    // 1. Evaluate Aerodynamic Zone (binary-search forward neighbor window, zero GC)
-    bot.aeroZone = evaluateInstantAeroZone(bot, allRunners);
+    // 1. Evaluate Aerodynamic Zone (crosswind-skewed + merged DraftingClusters, zero GC)
+    bot.aeroZone = evaluateInstantAeroZone(
+      bot,
+      allRunners,
+      wakeSkewRatio,
+      draftEffectiveness,
+      clusters
+    );
 
-    // 2. Query Pack Coordinator guidance (`lead_pack` / `chase_pack` / `solo`)
-    const guide = this.packs.getPackGuidance(bot, raceTimeSec, this.packGuideScratch);
+    // 2. Query Pack Coordinator guidance (with crosswind echelon shift for smart drafters)
+    const guide = this.packs.getPackGuidance(bot, raceTimeSec, this.packGuideScratch, wakeSkewRatio);
     const ownPackState = this.packs.getPackState(bot.currentPack);
 
     // Determine base target speed (Pack rhythm vs Solo / Dissolved Breakup rhythm)
@@ -479,17 +540,18 @@ export class BotPsychologyEngine {
     if (guide.active) {
       cruiseBase = guide.targetSpeedMps;
     } else if (guide.packDissolved && ownPackState) {
-      // After 4.2km breakup, pack riders race at full closing rhythm rather than slowing back to old base
-      const competitiveBase =
-        bot.tier === 'elite'
-          ? Math.max(bot.eliteCruiseSpeedMps, ownPackState.targetSpeedMps)
-          : Math.max(bot.baseSpeedMps, ownPackState.targetSpeedMps);
+      // After 4.0km breakup, pack riders race at full closing rhythm anchored to their own VO2max!
+      const competitiveBase = Math.max(
+        ownPackState.targetSpeedMps,
+        1000 / (bot.sustainablePaceSec + 1.0)
+      );
       cruiseBase = competitiveBase;
     } else {
       cruiseBase = bot.tier === 'elite' ? bot.eliteCruiseSpeedMps : bot.baseSpeedMps;
-      // If Bot dropped from Lead Pack to Solo while exhausted, settle down to recover cleanly
-      if (bot.droppedFromLeadAtM !== null && (bot.stamina < 32 || bot.fatigue > 74)) {
-        cruiseBase *= 0.91;
+      // If Bot dropped from Lead Pack to Solo while exhausted, settle cleanly to recover
+      // (composed 6/6 runners ease gently ~0.96x instead of collapsing abruptly)
+      if (bot.droppedFromLeadAtM !== null && (bot.stamina < 28 || bot.fatigue > 76)) {
+        cruiseBase *= hasComposed ? 0.96 : 0.91;
       }
     }
 
@@ -602,7 +664,8 @@ export class BotPsychologyEngine {
       const dyn = DYNAMIC_PACK_AGGRESSION_CONFIG;
       const remainingM = RACE_DISTANCE_M - bot.distanceM;
       const isElite = bot.tier === 'elite';
-      const tierPace = PHYSIOLOGY_TIERS[bot.tier].sustainablePaceSec;
+      // Derived directly from THIS bot's individual VO2max sustainable ceiling!
+      const ownPace = bot.sustainablePaceSec;
 
       if (bot.distanceM < cfg.longDriveStartM) {
         // Phase 1: Early Player Surge Response (Elite `controller` vs `patient`)
@@ -624,7 +687,7 @@ export class BotPsychologyEngine {
           }
           if (playerRef && !playerRef.finished) {
             const gapToPlayer = playerRef.distanceM - bot.distanceM;
-            const safeMaxSpeed = 1000 / cfg.controllerSafePaceCeilingSec;
+            const safeMaxSpeed = 1000 / (ownPace - 5);
             if (
               gapToPlayer >= 4.0 &&
               gapToPlayer <= 26.0 &&
@@ -645,19 +708,13 @@ export class BotPsychologyEngine {
           }
         }
       } else {
-        // Phase 2 (4.0–5.0km): Randomized Endgame scaled cleanly to bot's own tier ceiling
+        // Phase 2 (4.0–5.0km): Randomized Endgame scaled directly to THIS bot's VO2max ceiling!
         const reserve = clamp((bot.stamina - 14) / 42, 0.28, 1.0);
         const iqSharp = 0.88 + clamp((bot.iq - 65) / 35, 0, 1) * 0.12;
 
-        const drivePaceSec = isElite
-          ? cfg.longDrivePaceSec
-          : tierPace + dyn.top1LongDriveOffsetSec;
-        const driveKickPaceSec = isElite
-          ? cfg.longDriveFinalKickPaceSec
-          : tierPace + dyn.top1LongDriveKickOffsetSec;
-        const specialistKickPaceSec = isElite
-          ? cfg.kickSpecialistKickPaceSec
-          : tierPace + dyn.top1KickSpecialistOffsetSec;
+        const drivePaceSec = ownPace + dyn.top1LongDriveOffsetSec;
+        const driveKickPaceSec = ownPace + dyn.top1LongDriveKickOffsetSec;
+        const specialistKickPaceSec = ownPace + dyn.top1KickSpecialistOffsetSec;
 
         if (bot.endgameStyle === 'long_drive') {
           if (remainingM <= cfg.longDriveFinalKickDistM && bot.stamina > 16) {
@@ -671,7 +728,7 @@ export class BotPsychologyEngine {
           } else {
             const driveProg = clamp((bot.distanceM - cfg.longDriveStartM) / 450, 0, 1);
             const driveTarget = lerp(
-              1000 / (tierPace + 4),
+              1000 / (ownPace + 4),
               1000 / drivePaceSec,
               driveProg * reserve
             );
@@ -684,15 +741,14 @@ export class BotPsychologyEngine {
             const kickSpan = Math.max(250, RACE_DISTANCE_M - launchM);
             const kickProg = clamp((bot.distanceM - launchM) / kickSpan, 0, 1);
             const kickTarget = lerp(
-              1000 / (tierPace - 1),
+              1000 / (ownPace - 1),
               1000 / specialistKickPaceSec,
               (0.35 + 0.65 * kickProg) * reserve * iqSharp
             );
             desiredSpeed = Math.max(desiredSpeed, kickTarget);
           } else {
-            // Patiently lurk behind nearest fast leader within 15m ahead
-            const lurkMinSpeed = 1000 / (tierPace + 12);
-            const lurkCap = 1000 / (tierPace - 1);
+            const lurkMinSpeed = 1000 / (ownPace + 12);
+            const lurkCap = 1000 / (ownPace - 1);
             let frontLeader: RunnerState | null = null;
             for (let i = 0; i < allRunners.length; i++) {
               const r = allRunners[i];
@@ -743,9 +799,12 @@ export class BotPsychologyEngine {
           reserveFactor *
           iqSharpness;
 
-        const kickSpeed = desiredSpeed * (1 + kickPct);
+        const kickSpeed = Math.max(
+          desiredSpeed * (1 + kickPct),
+          1000 / (bot.sustainablePaceSec - 13 * kickProgress * reserveFactor)
+        );
         if (bot.stamina < 24 && remainingM > 180) {
-          desiredSpeed = Math.max(desiredSpeed, Math.min(kickSpeed, 1000 / 204));
+          desiredSpeed = Math.max(desiredSpeed, Math.min(kickSpeed, 1000 / (bot.sustainablePaceSec + 2)));
         } else {
           desiredSpeed = Math.max(desiredSpeed, kickSpeed);
         }
@@ -905,7 +964,7 @@ export class BotPsychologyEngine {
           }
         }
 
-        if (bestLeader) {
+        if (bestLeader && draftEffectiveness >= 0.2) {
           laneChosen = true;
           const wake = computeWakeMetrics(bestLeader.speedMps);
           const dzWorld = (bestLeader.distanceM - bot.distanceM) * WORLD_Z_PER_METER;
@@ -914,7 +973,9 @@ export class BotPsychologyEngine {
             Math.max(1.2, wake.lengthWorld * AERO_DRAFT_END_RATIO * 0.55)
           );
 
-          const nextTargetX = clamp(bestLeader.x, -RUNNER_MAX_X + 0.45, RUNNER_MAX_X - 0.45);
+          // Smart drafters tuck leeward (downwind) into the crosswind-skewed shadow!
+          const skewedDraftX = bestLeader.x + dzWorld * wakeSkewRatio;
+          const nextTargetX = clamp(skewedDraftX, -RUNNER_MAX_X + 0.45, RUNNER_MAX_X - 0.45);
           if (Math.abs(nextTargetX - bot.targetX) > 0.25) {
             bot.targetX = nextTargetX;
             bot.laneDecisionCooldown = 1.2 + Math.random() * 0.7;
@@ -946,6 +1007,19 @@ export class BotPsychologyEngine {
       }
     }
 
-    bot.desiredSpeedMps = desiredSpeed;
+    // 5. Active Spatial Collision Avoidance (> 150m): Forward Lookahead + Blind-Spot Side Clearance
+    //    Applies cleanly to open road, overtaking, pack formation, AND 4-table aid station entries!
+    const avoid = evaluateSpatialAvoidance(
+      bot,
+      bot.targetX,
+      desiredSpeed,
+      allRunners,
+      handlingStation,
+      this.avoidScratch
+    );
+    if (avoid.laneOverridden) {
+      bot.targetX = avoid.targetX;
+    }
+    bot.desiredSpeedMps = avoid.desiredSpeedMps;
   }
 }

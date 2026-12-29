@@ -1,4 +1,11 @@
-import { AIRunnerState, BotTournamentId, RunnerState } from '../types';
+import {
+  AIRunnerState,
+  BotTournamentId,
+  RelativeWindSample,
+  RunnerState,
+  WeatherCondition,
+} from '../types';
+import { DraftingClusterSet } from './AerodynamicsSystem';
 import { GeneratedField, generateTournamentField } from './BotGenerator';
 import { BotPsychologyEngine, PlayerBaitEvent } from './BotPsychologyEngine';
 
@@ -11,7 +18,7 @@ export class AIManager {
     remotePlayerCount = 0
   ): GeneratedField {
     const field = generateTournamentField(tournamentId, remotePlayerCount);
-    this.psychology.reset(field.top1Tier);
+    this.psychology.reset(field.top1Tier, field.leadReferencePaceSec);
     this.runners = field.bots;
     return field;
   }
@@ -21,8 +28,21 @@ export class AIManager {
     raceDt: number,
     raceTimeSec: number,
     allRunners: readonly RunnerState[] = this.runners,
-    baitEvent?: PlayerBaitEvent
+    baitEvent?: PlayerBaitEvent,
+    weather?: WeatherCondition,
+    relWind?: RelativeWindSample,
+    clusters?: DraftingClusterSet
   ): void {
-    this.psychology.update(realDt, raceDt, raceTimeSec, this.runners, allRunners, baitEvent);
+    this.psychology.update(
+      realDt,
+      raceDt,
+      raceTimeSec,
+      this.runners,
+      allRunners,
+      baitEvent,
+      weather,
+      relWind,
+      clusters
+    );
   }
 }

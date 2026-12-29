@@ -3,9 +3,12 @@ import {
   BALANCE_CONFIG,
   DYNAMIC_PACK_AGGRESSION_CONFIG,
   ELITE_PERSONALITY_CONFIG,
+  GOLDEN_CONTENDER_CONFIG,
   PACK_CONFIG,
-  resolvePlayerSustainablePaceSec,
+  sampleTruncatedNormal,
   SKILL_LOADOUT_CONFIG,
+  VO2MAX_CONFIG,
+  vo2maxToSustainablePaceSec,
 } from '../config/balanceConfig';
 import { BOT_TIERS, BOT_TOURNAMENTS } from '../config/catalogs';
 import { RUNNER_MAX_X } from '../constants';
@@ -127,7 +130,10 @@ export interface GeneratedField {
   raceScale: AmateurRaceScale | null; // null for Pro Race
   top1Tier: BotTierId;
   top2Tier: BotTierId | null;
+  playerVO2max: number;
   playerSustainablePaceSec: number;
+  leadReferencePaceSec: number;
+  goldenContenderCount: 2 | 3 | 4 | 5;
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -387,28 +393,24 @@ export function generateTournamentField(
 
   for (let i = 0; i < botCount; i++) {
     const tier = rolledTiers[i];
-    const tierSpec = BOT_TIERS[tier];
     const iq = rollIQForTier(tier);
-    const baseSpeedMps = lerp(tierSpec.minSpeedMps, tierSpec.maxSpeedMps, Math.random());
     const traits = rollTraitsAndSkills(tier, iq);
 
-    let eliteCruiseSpeedMps = baseSpeedMps;
-    if (tier === 'elite') {
-      const fastCeilingMps = 1000 / BALANCE_CONFIG.eliteCruiseMinPaceSec;
-      const slowCeilingMps = 1000 / BALANCE_CONFIG.eliteCruiseMaxPaceSec;
-      if (baseSpeedMps > slowCeilingMps) {
-        const eliteRankFrac = clamp(
-          (baseSpeedMps - slowCeilingMps) / (tierSpec.maxSpeedMps - slowCeilingMps),
-          0,
-          1
-        );
-        eliteCruiseSpeedMps = lerp(
-          slowCeilingMps,
-          fastCeilingMps,
-          eliteRankFrac * 0.85 + Math.random() * 0.15
-        );
-      }
-    }
+    // Roll individual bell-curve VO2max (with light overlap across adjacent tiers)
+    const vo2Dist = VO2MAX_CONFIG.tiers[tier];
+    const vo2max = sampleTruncatedNormal(vo2Dist.mean, vo2Dist.stdDev, vo2Dist.min, vo2Dist.max);
+    const sustainablePaceSec = vo2maxToSustainablePaceSec(vo2max);
+
+    // Natural solo/cruise pace derived directly from this Bot's individual VO2max
+    // (eliminates artificial finish-time clustering while keeping authentic tier rhythm)
+    const naturalOffsetSec =
+      tier === 'elite' || tier === 'semi_pro'
+        ? lerp(1.0, 6.5, Math.random())
+        : tier === 'strong_amateur'
+          ? lerp(4.0, 14.0, Math.random())
+          : lerp(6.0, 18.0, Math.random());
+    const baseSpeedMps = 1000 / (sustainablePaceSec + naturalOffsetSec);
+    const eliteCruiseSpeedMps = 1000 / (sustainablePaceSec + lerp(2.0, 6.0, Math.random()));
 
     const bot: AIRunnerState = {
       id: `bot-${i + 1}`,
@@ -429,6 +431,8 @@ export function generateTournamentField(
 
       tier,
       iq,
+      vo2max,
+      sustainablePaceSec,
       baseSpeedMps,
       eliteCruiseSpeedMps,
       hadBadDay: traits.hadBadDay,
@@ -468,6 +472,7 @@ export function generateTournamentField(
       firstHalfSplitTimeSec: null,
       isTop2Challenger: false,
       isSmallRaceContender: false,
+      isGoldenContender: false,
 
       egoSurgeTimer: 0,
       egoSurgeBoost: 0,
@@ -493,7 +498,7 @@ export function generateTournamentField(
     bots.push(bot);
   }
 
-  // ---------------- STEP 3: DETECT ACTUAL `top1Tier` & `top2Tier` ----------------
+  // ---------------- STEP 3: DETECT ACTUAL `top1Tier`, `top2Tier` & LOCK GOLDEN CONTENDERS ----------------
   const presentTiers: BotTierId[] = [];
   for (let i = 0; i < TIER_RANK_DESC.length; i++) {
     const t = TIER_RANK_DESC[i];
@@ -503,7 +508,139 @@ export function generateTournamentField(
   }
   const top1Tier: BotTierId = presentTiers[0] ?? 'amateur';
   const top2Tier: BotTierId | null = presentTiers.length >= 2 ? presentTiers[1] : null;
-  const playerSustainablePaceSec = resolvePlayerSustainablePaceSec(top1Tier);
+
+  // Helper to sync derived speed fields whenever a Bot's VO2max is finalized
+  const applyBotVO2max = (b: AIRunnerState, newVO2: number): void => {
+    b.vo2max = Math.round(newVO2 * 10) / 10;
+    b.sustainablePaceSec = vo2maxToSustainablePaceSec(b.vo2max);
+    const naturalOffsetSec =
+      b.tier === 'elite' || b.tier === 'semi_pro'
+        ? lerp(1.0, 6.0, Math.random())
+        : b.tier === 'strong_amateur'
+          ? lerp(4.0, 12.0, Math.random())
+          : lerp(6.0, 16.0, Math.random());
+    b.baseSpeedMps = 1000 / (b.sustainablePaceSec + naturalOffsetSec);
+    b.eliteCruiseSpeedMps = 1000 / (b.sustainablePaceSec + lerp(2.0, 5.5, Math.random()));
+  };
+
+  // Roll 2..5 Golden Contenders ("Gương mặt vàng": Player + 1..4 top Bots) from BALANCE_CONFIG.goldenContender.countWeights
+  const cw = GOLDEN_CONTENDER_CONFIG.countWeights;
+  const gRoll = Math.random();
+  const goldenContenderCount: 2 | 3 | 4 | 5 =
+    gRoll < cw[2]
+      ? 2
+      : gRoll < cw[2] + cw[3]
+        ? 3
+        : gRoll < cw[2] + cw[3] + cw[4]
+          ? 4
+          : 5;
+  const goldenBotSlots = Math.min(bots.length, goldenContenderCount - 1);
+
+  const tierOrderScore: Record<BotTierId, number> = {
+    elite: 5,
+    semi_pro: 4,
+    strong_amateur: 3,
+    amateur: 2,
+    newbie: 1,
+  };
+
+  // Rank candidates by (tier DESC, vo2max DESC) so top1Tier is prioritized; overflows cleanly to top2Tier if top1 has 1 bot
+  const rankedForGolden = [...bots].sort((a, b) => {
+    const tDiff = tierOrderScore[b.tier] - tierOrderScore[a.tier];
+    if (tDiff !== 0) return tDiff;
+    return b.vo2max - a.vo2max;
+  });
+
+  const goldenBots = rankedForGolden.slice(0, goldenBotSlots);
+
+  // Anchor VO2max preserves natural race-to-race diversity based on the race's strongest rolled runner
+  const topDist = VO2MAX_CONFIG.tiers[top1Tier];
+  const anchorVO2 = clamp(
+    Math.round(goldenBots[0].vo2max * 10) / 10,
+    topDist.min + 0.4,
+    topDist.max
+  );
+
+  // Compute exact allowable VO2max half-spread from local curve slope so theoretical 5km gap <= 2.8s (<= 3.0s!)
+  const localSecPerKmPerVO2 = Math.max(
+    0.5,
+    Math.abs(
+      vo2maxToSustainablePaceSec(anchorVO2 - 0.5) - vo2maxToSustainablePaceSec(anchorVO2 + 0.5)
+    )
+  );
+  const maxPaceSpreadPerKm = GOLDEN_CONTENDER_CONFIG.maxTheoretical5kGapSec / 5.0;
+  const maxHalfVO2 = Math.min(0.25, (maxPaceSpreadPerKm / localSecPerKmPerVO2) * 0.48);
+
+  const sampleNearAnchor = (): number => {
+    if (maxHalfVO2 < 0.05) return anchorVO2;
+    const offset = (Math.random() * 2 - 1) * maxHalfVO2;
+    return Math.round((anchorVO2 + offset) * 10) / 10;
+  };
+
+  // Assign tightly locked VO2max to Player + 1..2 Golden Bots
+  const goldenVO2Values: number[] = [sampleNearAnchor()];
+  for (let i = 0; i < goldenBots.length; i++) {
+    goldenVO2Values.push(sampleNearAnchor());
+  }
+
+  // Strict guarantee pass: pull any rounded outlier 0.1 toward anchor until theoretical 5km gap <= maxTheoretical5kGapSec
+  for (let guard = 0; guard < 24; guard++) {
+    let minPace = Infinity;
+    let maxPace = -Infinity;
+    let minIdx = 0;
+    let maxIdx = 0;
+    for (let i = 0; i < goldenVO2Values.length; i++) {
+      const p = vo2maxToSustainablePaceSec(goldenVO2Values[i]);
+      if (p < minPace) {
+        minPace = p;
+        minIdx = i;
+      }
+      if (p > maxPace) {
+        maxPace = p;
+        maxIdx = i;
+      }
+    }
+    if ((maxPace - minPace) * 5.0 <= GOLDEN_CONTENDER_CONFIG.maxTheoretical5kGapSec) break;
+    // Nudge the faster or slower extreme 0.1 closer to anchor
+    if (Math.abs(goldenVO2Values[minIdx] - anchorVO2) >= Math.abs(goldenVO2Values[maxIdx] - anchorVO2)) {
+      goldenVO2Values[minIdx] = Math.round((goldenVO2Values[minIdx] - 0.1) * 10) / 10;
+    } else {
+      goldenVO2Values[maxIdx] = Math.round((goldenVO2Values[maxIdx] + 0.1) * 10) / 10;
+    }
+  }
+
+  const playerVO2max = goldenVO2Values[0];
+  const playerSustainablePaceSec = vo2maxToSustainablePaceSec(playerVO2max);
+
+  for (let i = 0; i < goldenBots.length; i++) {
+    const gb = goldenBots[i];
+    gb.isGoldenContender = true;
+    applyBotVO2max(gb, goldenVO2Values[i + 1]);
+  }
+
+  // Hard ceiling cap on ALL non-Golden Bots so NO outside Bot can ever exceed the Golden group's VO2max!
+  const minGoldenVO2 = Math.min(...goldenVO2Values);
+  const nonGoldenMaxVO2 = Math.max(
+    31.0,
+    Math.floor((minGoldenVO2 - GOLDEN_CONTENDER_CONFIG.nonGoldenMarginVO2) * 10) / 10
+  );
+
+  for (let i = 0; i < bots.length; i++) {
+    const b = bots[i];
+    if (b.isGoldenContender) continue;
+    if (b.vo2max > nonGoldenMaxVO2) {
+      const cappedVO2 = clamp(
+        nonGoldenMaxVO2 - Math.random() * 0.7,
+        VO2MAX_CONFIG.tiers[b.tier].min,
+        nonGoldenMaxVO2
+      );
+      applyBotVO2max(b, cappedVO2);
+    }
+  }
+
+  const goldenAvgVO2 =
+    goldenVO2Values.reduce((sum, v) => sum + v, 0) / goldenVO2Values.length;
+  const leadReferencePaceSec = vo2maxToSustainablePaceSec(goldenAvgVO2);
 
   // ---------------- STEP 4A: SMALL-RACE STRONG AMATEUR CONTENDER BOOST (1–2 TOP IQ) ----------------
   if (top1Tier === 'strong_amateur') {
@@ -544,8 +681,8 @@ export function generateTournamentField(
     let pack: BotPackId = 'solo';
     let role: BotPackRole = 'none';
 
-    if (b.tier === top1Tier) {
-      if (top1Tier === 'elite' || top1Bots.length < 4 || b.isSmallRaceContender) {
+    if (b.tier === top1Tier || b.isGoldenContender) {
+      if (top1Tier === 'elite' || top1Bots.length < 4 || b.isSmallRaceContender || b.isGoldenContender) {
         pack = 'lead_pack';
       } else {
         // When >=4 non-Elite bots share top1Tier, keep majority in Lead Pack & a few in Chase Pack
@@ -565,8 +702,8 @@ export function generateTournamentField(
             : 0.45;
       role = Math.random() < pullChance ? 'puller' : 'drafter';
 
-      // Non-Elite top1Tier leaders in Lead Pack also get 1km endgame personality (`long_drive`/`kick_specialist`)
-      if (top1Tier !== 'elite' && pack === 'lead_pack' && !b.endgameStyle) {
+      // Non-Elite top1Tier / Golden leaders in Lead Pack also get 1km endgame personality (`long_drive`/`kick_specialist`)
+      if (b.tier !== 'elite' && pack === 'lead_pack' && !b.endgameStyle) {
         assignTop1EndgamePersonality(b, false);
       }
     } else if (top2Tier !== null && b.tier === top2Tier) {
@@ -615,9 +752,10 @@ export function generateTournamentField(
   const elites = bots.filter((b) => b.tier === 'elite');
   const nonElites = shuffle(bots.filter((b) => b.tier !== 'elite'));
 
-  // Prioritize top1Tier & Lead Pack runners toward front rows
+  // Prioritize Golden Contenders, top1Tier & Lead Pack runners toward front rows
   nonElites.sort((a, b) => {
     const score = (bot: AIRunnerState) =>
+      (bot.isGoldenContender ? 6 : 0) +
       (bot.tier === top1Tier ? 4 : 0) +
       (bot.initialPack === 'lead_pack' ? 2 : bot.initialPack === 'chase_pack' ? 1 : 0);
     const diff = score(b) - score(a);
@@ -721,6 +859,9 @@ export function generateTournamentField(
     raceScale,
     top1Tier,
     top2Tier,
+    playerVO2max,
     playerSustainablePaceSec,
+    leadReferencePaceSec,
+    goldenContenderCount,
   };
 }

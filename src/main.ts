@@ -52,6 +52,15 @@ class AppController {
       () => this.returnToMainMenu()
     );
 
+    this.hud.bindBriefingActions(
+      () => this.engine.confirmBriefingStart(),
+      () => {
+        this.hud.hideBriefing();
+        this.appState = 'RACE_SETUP';
+        this.menu.showScreen('RACE_SETUP');
+      }
+    );
+
     this.hud.bindTouchControls({
       onVirtualKey: (key, pressed) => this.engine.setVirtualControl(key, pressed),
       onWaterGrab: () => this.engine.triggerWaterGrab(),

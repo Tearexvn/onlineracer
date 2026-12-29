@@ -35,15 +35,18 @@ export interface SteeringOutcome {
 export function applyLateralSteering(
   runner: RunnerState,
   desiredInput: number,
-  realDt: number
+  realDt: number,
+  wetTurnPenaltyMult = 1.0
 ): SteeringOutcome {
   const input = clamp(desiredInput, -1, 1);
+  // Wet road (light_rain) slightly softens lateral grip and increases turn drag (~1.08–1.12x)
+  const effectiveAccel = LATERAL_ACCEL / Math.max(1.0, wetTurnPenaltyMult);
 
   if (Math.abs(input) > 0.01) {
     // Accelerate smoothly toward desired lateral velocity
     const targetVel = input * MAX_LATERAL_SPEED;
     const diff = targetVel - runner.lateralVelocity;
-    const maxStep = LATERAL_ACCEL * realDt;
+    const maxStep = effectiveAccel * realDt;
     if (Math.abs(diff) <= maxStep) {
       runner.lateralVelocity = targetVel;
     } else {
@@ -72,7 +75,7 @@ export function applyLateralSteering(
   }
 
   const turnIntensity = clamp(Math.abs(runner.lateralVelocity) / MAX_LATERAL_SPEED, 0, 1);
-  const forwardSpeedFactor = 1 - turnIntensity * TURN_FORWARD_PENALTY_MAX;
+  const forwardSpeedFactor = 1 - turnIntensity * TURN_FORWARD_PENALTY_MAX * wetTurnPenaltyMult;
   // Subtle lean into the turn (max ~6° on 3D avatar)
   const leanAngleRad = -(runner.lateralVelocity / MAX_LATERAL_SPEED) * 0.105;
 

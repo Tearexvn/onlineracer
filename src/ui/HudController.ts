@@ -8,17 +8,40 @@ import {
   HeartRateSnapshot,
   LeaderboardEntry,
   RaceConfig,
+  RunnerState,
   SensationTag,
   SplitRecord,
+  WeatherCondition,
+  WindCondition,
 } from '../types';
 import { formatPaceFromSpeed, formatPaceSeconds, formatTime } from '../utils';
 import { EffortInfo } from '../game/PacingSystem';
 import { getHRNormalizedArcPosition } from '../game/HeartRateModel';
+import { RouteSystem } from '../game/RouteSystem';
 import { VirtualControlKey } from '../game/GameEngine';
+import { MinimapRenderer } from './MinimapRenderer';
 
 export class HudController {
   private readonly hudEl = document.getElementById('hud')!;
+  private readonly briefingScreenEl = document.getElementById('screen-briefing')!;
   private readonly finishScreenEl = document.getElementById('finish-screen')!;
+
+  // Pre-Race Briefing elements
+  private readonly briefingTitle = document.getElementById('briefing-title')!;
+  private readonly briefingVo2 = document.getElementById('briefing-vo2')!;
+  private readonly briefingWeatherLabel = document.getElementById('briefing-weather-label')!;
+  private readonly briefingWeatherMetrics = document.getElementById('briefing-weather-metrics')!;
+  private readonly briefingWindLabel = document.getElementById('briefing-wind-label')!;
+  private readonly briefingRouteLabel = document.getElementById('briefing-route-label')!;
+  private readonly briefingHint = document.getElementById('briefing-hint')!;
+
+  // Lightweight 2D Canvas Minimap Renderers (Bottom-Left live + Briefing preview)
+  private readonly hudMinimap = new MinimapRenderer(
+    document.getElementById('hud-minimap-canvas') as HTMLCanvasElement
+  );
+  private readonly briefingMinimap = new MinimapRenderer(
+    document.getElementById('briefing-minimap-canvas') as HTMLCanvasElement
+  );
 
   // Round AMOLED Watch elements (Bottom-Left)
   private readonly hudDistance = document.getElementById('hud-distance')!;
@@ -107,6 +130,60 @@ export class HudController {
     document.getElementById('btn-back-lobby')!.addEventListener('click', onBackToMainMenu);
   }
 
+  public bindBriefingActions(onStartRun: () => void, onBackToSetup: () => void): void {
+    document.getElementById('btn-briefing-start')!.addEventListener('click', onStartRun);
+    document.getElementById('btn-briefing-back')!.addEventListener('click', onBackToSetup);
+  }
+
+  public showBriefing(params: {
+    title: string;
+    playerVO2max: number;
+    weather: WeatherCondition;
+    wind: WindCondition;
+    route: RouteSystem;
+    tacticalHint: string;
+  }): void {
+    this.hudEl.classList.add('hidden');
+    this.finishScreenEl.classList.add('hidden');
+    this.finishScreenEl.classList.remove('flex');
+    this.briefingScreenEl.classList.remove('hidden');
+    this.briefingScreenEl.classList.add('flex');
+
+    this.briefingTitle.textContent = params.title;
+    this.briefingVo2.textContent = params.playerVO2max.toFixed(1);
+    this.briefingWeatherLabel.textContent = params.weather.label;
+    this.briefingWeatherMetrics.textContent = `${params.weather.tempC}°C • ${params.weather.humidityPct}% ẩm`;
+    this.briefingWindLabel.textContent = `${params.wind.fromFullLabel} • ${params.wind.speedKmh} km/h`;
+    this.briefingRouteLabel.textContent = `Đường chạy hướng ${params.route.directionFullLabel} (${params.route.directionShortLabel})`;
+    this.briefingHint.textContent = params.tacticalHint;
+
+    this.briefingMinimap.render({
+      route: params.route,
+      wind: params.wind,
+      previewOnly: true,
+    });
+  }
+
+  public hideBriefing(): void {
+    this.briefingScreenEl.classList.add('hidden');
+    this.briefingScreenEl.classList.remove('flex');
+  }
+
+  public renderLiveMinimap(
+    route: RouteSystem,
+    wind: WindCondition,
+    player: RunnerState,
+    bots: readonly RunnerState[]
+  ): void {
+    this.hudMinimap.render({
+      route,
+      wind,
+      player,
+      bots,
+      previewOnly: false,
+    });
+  }
+
   public bindTouchControls(handlers: {
     onVirtualKey: (key: VirtualControlKey, pressed: boolean) => void;
     onWaterGrab: () => void;
@@ -193,6 +270,8 @@ export class HudController {
     }
     this.resetCache();
     this.hudEl.classList.add('hidden');
+    this.briefingScreenEl.classList.add('hidden');
+    this.briefingScreenEl.classList.remove('flex');
     this.finishScreenEl.classList.add('hidden');
     this.finishScreenEl.classList.remove('flex');
     this.hudCountdown.classList.add('hidden');
@@ -204,6 +283,8 @@ export class HudController {
 
   public showRaceHud(): void {
     this.resetCache();
+    this.briefingScreenEl.classList.add('hidden');
+    this.briefingScreenEl.classList.remove('flex');
     this.finishScreenEl.classList.add('hidden');
     this.finishScreenEl.classList.remove('flex');
     this.hudEl.classList.remove('hidden');
@@ -561,10 +642,20 @@ export class HudController {
         tierBadgeHtml = `<span class="inline-block px-1.5 py-0.5 rounded-md border ${tierSpec.badgeClass} text-[9px] font-black whitespace-nowrap">${tierSpec.label}</span>`;
       }
 
+      const goldenBadgeHtml = entry.isGoldenContender
+        ? '<span class="inline-block ml-1 px-1.5 py-0.5 rounded bg-amber-300/90 border border-amber-600 text-amber-950 text-[8.5px] font-black whitespace-nowrap align-middle">★ Gương mặt vàng</span>'
+        : '';
+
+      const vo2CellHtml =
+        entry.vo2max !== undefined
+          ? `<td class="py-1.5 px-1.5 text-right font-extrabold text-indigo-700 tabular-nums">${entry.vo2max.toFixed(1)}</td>`
+          : '<td class="py-1.5 px-1.5 text-right text-slate-400">—</td>';
+
       tr.innerHTML = `
         <td class="py-1.5 px-2 text-slate-500 font-black">#${idx + 1}</td>
-        <td class="py-1.5 px-2 max-w-[110px] truncate">${entry.name}${entry.isPlayer ? ' (Bạn)' : ''}</td>
-        <td class="py-1.5 px-2 text-center">${tierBadgeHtml}</td>
+        <td class="py-1.5 px-2"><div class="flex flex-wrap items-center gap-0.5"><span class="max-w-[96px] truncate">${entry.name}${entry.isPlayer ? ' (Bạn)' : ''}</span>${goldenBadgeHtml}</div></td>
+        <td class="py-1.5 px-1.5 text-center">${tierBadgeHtml}</td>
+        ${vo2CellHtml}
         <td class="py-1.5 px-2 text-right font-black text-slate-900">${formatTime(entry.finishTimeSec)}</td>
         <td class="py-1.5 px-2 text-right text-slate-500 font-bold">${formatPaceSeconds(entry.avgPaceSecPerKm)}</td>
       `;
@@ -592,7 +683,7 @@ export class HudController {
           ? `<div class="mt-0.5 pl-3 text-[9.5px] text-slate-500 font-semibold">${entry.skillSummary}</div>`
           : '';
         detailTr.innerHTML = `
-          <td colspan="5" class="py-1.5 px-3 font-semibold border-t border-slate-100">
+          <td colspan="6" class="py-1.5 px-3 font-semibold border-t border-slate-100">
             <div class="flex flex-wrap items-center gap-y-0.5">
               <span class="text-slate-400 mr-1">↳</span>
               <span>${entry.traitSummary}</span>${packHtml}${personalityHtml}${specialRoleHtml}${incidentHtml}

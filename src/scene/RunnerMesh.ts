@@ -236,9 +236,14 @@ export class RunnerMesh {
     this.rightLeg.rotation.x = Math.sin(phase + Math.PI) * 0.24;
   }
 
-  public updateWake(realDt: number, speedMps: number, allowVisible = true): void {
+  public updateWake(
+    realDt: number,
+    speedMps: number,
+    allowVisible = true,
+    wakeSkewRatio = 0
+  ): void {
     if (this.wakeRibbon) {
-      this.wakeRibbon.update(realDt, speedMps, allowVisible);
+      this.wakeRibbon.update(realDt, speedMps, allowVisible, wakeSkewRatio);
     }
   }
 

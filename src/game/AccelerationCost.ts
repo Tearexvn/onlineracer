@@ -30,7 +30,8 @@ export function applyAccelerationCost(
   effortSpeedMps: number,
   prevEffortSpeedMps: number,
   realDt: number,
-  out: AccelerationCostOutput
+  out: AccelerationCostOutput,
+  wetAccelCostMult = 1.0
 ): AccelerationCostOutput {
   if (realDt <= 0.0001 || prevEffortSpeedMps <= 0.2) {
     out.accelMps2 = 0;
@@ -49,9 +50,9 @@ export function applyAccelerationCost(
     return out;
   }
 
-  // Cap extreme single-frame spikes cleanly and scale uniformly by BALANCE_CONFIG.accelCostMult
+  // Cap extreme single-frame spikes cleanly and scale uniformly by BALANCE_CONFIG.accelCostMult * wet road factor
   const excess = clamp(rawAccel - ACCEL_DEADZONE_MPS2, 0, 2.2);
-  const mult = BALANCE_CONFIG.accelCostMult;
+  const mult = BALANCE_CONFIG.accelCostMult * wetAccelCostMult;
   out.accelMps2 = rawAccel;
   out.staminaCost = excess * ACCEL_STAMINA_COST_FACTOR * mult * realDt;
   out.fatigueCost = excess * ACCEL_FATIGUE_COST_FACTOR * mult * realDt;

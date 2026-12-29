@@ -25,18 +25,33 @@ import {
   LeaderboardEntry,
   RaceConfig,
   RacePhase,
+  RelativeWindSample,
   RunnerProfile,
   RunnerState,
   SplitRecord,
+  WeatherCondition,
+  WindCondition,
 } from '../types';
 import { BOT_TIERS } from '../config/catalogs';
+import { WEATHER_CONFIG } from '../config/balanceConfig';
 import { clamp, formatPaceSeconds, lerp } from '../utils';
 import { PacingSystem } from './PacingSystem';
 import { AIManager } from './AIManager';
 import { PlayerBaitTracker } from './BotPsychologyEngine';
 import { CollisionSystem } from './CollisionSystem';
 import { AidStationManager } from './AidStationManager';
-import { AerodynamicsSystem, sortRunnersByDistance } from './AerodynamicsSystem';
+import {
+  AerodynamicsSystem,
+  DraftingClusterSet,
+  sortRunnersByDistance,
+} from './AerodynamicsSystem';
+import { DraftClusterMeshPool } from '../scene/DraftClusterMeshPool';
+import {
+  buildBriefingTacticalHint,
+  rollWeatherCondition,
+  rollWindCondition,
+  RouteSystem,
+} from './RouteSystem';
 import { HeartRateModel } from './HeartRateModel';
 import { PaceDriftController } from './PaceDriftController';
 import { SensationSystem } from './SensationSystem';
@@ -68,16 +83,34 @@ export class GameEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly clusterMeshPool: DraftClusterMeshPool;
 
   private readonly pacing = new PacingSystem();
   private readonly aiManager = new AIManager();
   private readonly collision = new CollisionSystem();
   private readonly aidStations = new AidStationManager();
   private readonly aero = new AerodynamicsSystem();
+  private readonly clusters = new DraftingClusterSet();
+  private readonly route = new RouteSystem();
   private readonly heartRate = new HeartRateModel();
   private readonly paceDrift = new PaceDriftController();
   private readonly sensation = new SensationSystem();
   private readonly baitTracker = new PlayerBaitTracker();
+
+  private currentWeather: WeatherCondition = rollWeatherCondition('cool_clear');
+  private currentWind: WindCondition = rollWindCondition('N', 6);
+  private readonly relWindScratch: RelativeWindSample = {
+    routeHeadingDeg: 0,
+    headwindMps: 0,
+    crosswindFromRightMps: 0,
+    wakeSkewRatio: 0,
+    openAirStaminaMult: 1,
+    openAirSpeedMult: 1,
+    draftEffectiveness: 1,
+  };
+  private clusterRebuildAccum = 0;
 
   public runnerProfile: RunnerProfile = {
     ...DEFAULT_RUNNER_PROFILE,
@@ -97,6 +130,7 @@ export class GameEngine {
   private playerMaxSpeedMps = MAX_BASE_SPEED_MPS;
   private currentRaceScale: AmateurRaceScale | null = null;
   private currentTop1Tier: BotTierId = 'elite';
+  private currentPlayerVO2max = 61.5;
   private playerEffortSpeedMps = 0;
   private prevPlayerEffortSpeedMps = 0;
   private readonly playerAccelScratch: AccelerationCostOutput = {
@@ -218,13 +252,16 @@ export class GameEngine {
     this.container.innerHTML = '';
     this.container.appendChild(this.renderer.domElement);
 
-    // 2. Minimal 2-Light Daylight Rig (1 Hemisphere + 1 Sun Directional)
-    const hemi = new THREE.HemisphereLight(0xf0f9ff, 0x5ca946, 1.0);
-    this.scene.add(hemi);
+    // 2. Minimal 2-Light Daylight Rig (1 Hemisphere + 1 Sun Directional — tinted per Weather, NO 3D rain!)
+    this.hemiLight = new THREE.HemisphereLight(0xf0f9ff, 0x5ca946, 1.0);
+    this.scene.add(this.hemiLight);
 
-    const sun = new THREE.DirectionalLight(0xfffbeb, 1.25);
-    sun.position.set(35, 75, 45);
-    this.scene.add(sun);
+    this.sunLight = new THREE.DirectionalLight(0xfffbeb, 1.25);
+    this.sunLight.position.set(35, 75, 45);
+    this.scene.add(this.sunLight);
+
+    // Pooled ultra-light 3D merged cluster shadow meshes (max 6 reusable planes, zero GC)
+    this.clusterMeshPool = new DraftClusterMeshPool(this.scene);
 
     // 3. Build Persistent 5km 3D Track & Daytime Scenery
     buildRaceTrack(this.scene);
@@ -371,14 +408,37 @@ export class GameEngine {
         this.keys.clear();
         this.virtualKeys.clear();
         this.phase = 'menu';
+        this.clusterMeshPool.hideAll();
+        this.applySkyAndLights(WEATHER_CONFIG.presets.cool_clear);
       }
       this.playerMesh.setVisible(true);
       this.playerMesh.updateWake(0.05, 0, false);
     }
   }
 
+  private applySkyAndLights(preset: {
+    skyHex: number;
+    fogHex: number;
+    hemiSkyHex: number;
+    hemiGroundHex: number;
+    hemiIntensity: number;
+    sunHex: number;
+    sunIntensity: number;
+  }): void {
+    (this.scene.background as THREE.Color).setHex(preset.skyHex);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.setHex(preset.fogHex);
+    }
+    this.hemiLight.color.setHex(preset.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(preset.hemiGroundHex);
+    this.hemiLight.intensity = preset.hemiIntensity;
+    this.sunLight.color.setHex(preset.sunHex);
+    this.sunLight.intensity = preset.sunIntensity;
+  }
+
   /**
-   * Starts or restarts a 5km race directly inside the persistent 3D scene.
+   * Prepares a 5km race (rolls Weather, Wind, Route compass heading, & Field/Golden Contenders)
+   * and opens the Pre-Race Briefing card BEFORE the 3-2-1 countdown starts.
    */
   public startRace(
     profile: RunnerProfile,
@@ -392,6 +452,14 @@ export class GameEngine {
     this.screenState = 'RACING';
     this.keys.clear();
     this.virtualKeys.clear();
+
+    // Roll realistic Weather, 8-compass Route heading, & 8-compass Wind
+    this.currentWeather = rollWeatherCondition();
+    this.currentWind = rollWindCondition();
+    this.route.randomizeHeading();
+    this.applySkyAndLights(this.currentWeather);
+    this.clusterMeshPool.hideAll();
+    this.clusterRebuildAccum = 1.0;
 
     this.player.id =
       this.firebaseSync?.playerId ?? `local_${Math.random().toString(36).slice(2, 8)}`;
@@ -433,15 +501,15 @@ export class GameEngine {
     this.sensation.reset();
     this.baitTracker.reset();
 
-    // Generate Bot Tournament field (4-step Amateur scale + top1Tier anchoring + Top-2 step-up)
+    // Generate Bot Tournament field (Gaussian VO2max + Golden Contenders + Amateur scale + Top-2 step-up)
     const grid = this.setupAIField();
     this.currentRaceScale = grid.raceScale;
     this.currentTop1Tier = grid.top1Tier;
+    this.currentPlayerVO2max = grid.playerVO2max;
 
-    // Dynamically anchor Player's physiological ceiling ~4s/km behind actual `top1Tier`
+    // Dynamically anchor Player's physiological ceiling from finalized Golden VO2max
     this.pacing.reset(grid.playerSustainablePaceSec);
     this.playerMaxSpeedMps = this.pacing.getMaxAchievableSpeed();
-    // Start at a comfortable Zone 3 pace tailored to this race's ceiling
     this.targetSpeedMps = clamp(
       1000 / (grid.playerSustainablePaceSec + 32),
       MIN_SPEED_MPS,
@@ -480,6 +548,31 @@ export class GameEngine {
       );
     }
 
+    const title =
+      this.raceConfig.mode === 'bot' && this.currentRaceScale !== null
+        ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)}`
+        : this.raceConfig.mode === 'bot'
+          ? 'Giải Chuyên nghiệp'
+          : 'Đua Online 5km';
+
+    // Show Pre-Race Briefing modal first (Countdown starts ONLY after user clicks "Bắt đầu chạy")
+    this.phase = 'briefing';
+    this.hud.showBriefing({
+      title,
+      playerVO2max: this.currentPlayerVO2max,
+      weather: this.currentWeather,
+      wind: this.currentWind,
+      route: this.route,
+      tacticalHint: buildBriefingTacticalHint(this.currentWeather, this.currentWind, this.route),
+    });
+  }
+
+  /**
+   * Called when user clicks "Bắt đầu chạy" in the Pre-Race Briefing card.
+   */
+  public confirmBriefingStart(): void {
+    if (this.phase !== 'briefing') return;
+
     this.hud.showRaceHud();
     this.hud.setCameraMode(this.cameraMode);
     this.hud.setModeBadge(
@@ -489,16 +582,18 @@ export class GameEngine {
       this.currentRaceScale
     );
 
-    const countdownScaleLabel =
+    const scalePart =
       this.raceConfig.mode === 'bot' && this.currentRaceScale !== null
         ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)}`
         : this.raceConfig.mode === 'bot'
           ? 'Giải Chuyên nghiệp'
-          : null;
+          : 'Đua Online';
+    const countdownScaleLabel = `${scalePart}  |  VO2max hôm nay: ${this.currentPlayerVO2max.toFixed(1)}`;
 
     this.phase = 'countdown';
     this.countdownTimer = 3.0;
     this.hud.setCountdown('3', countdownScaleLabel);
+    this.hud.renderLiveMinimap(this.route, this.currentWind, this.player, this.getOtherRunners());
   }
 
   public restartRace(): void {
@@ -512,6 +607,8 @@ export class GameEngine {
     this.virtualKeys.clear();
     this.phase = 'menu';
     this.screenState = 'MAIN_MENU';
+    this.clusterMeshPool.hideAll();
+    this.applySkyAndLights(WEATHER_CONFIG.presets.cool_clear);
     this.playerMesh.setVisible(true);
     this.playerMesh.updateWake(0.05, 0, false);
     this.hud.hideAll();
@@ -661,8 +758,9 @@ export class GameEngine {
         const allowWake =
           dzAheadWorld > 0.3 &&
           dzAheadWorld <= 11.0 &&
-          Math.abs(runner.x - this.player.x) <= 2.8;
-        mesh.updateWake(realDt, runner.speedMps, allowWake);
+          Math.abs(runner.x - this.player.x) <= 2.8 &&
+          !this.clusters.clusteredRunnerIds.has(runner.id);
+        mesh.updateWake(realDt, runner.speedMps, allowWake, this.relWindScratch.wakeSkewRatio);
       }
     }
   }
@@ -716,7 +814,7 @@ export class GameEngine {
       );
     }
 
-    // 1. Shared Weighted Lateral Steering Physics (identical to Bots: ~1.27s/lane, -5.2% forward dip)
+    // 1. Shared Weighted Lateral Steering Physics (identical wet-road grip & inertia as Bots)
     const steerInput =
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.virtualKeys.has('right')
         ? 1
@@ -724,7 +822,12 @@ export class GameEngine {
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.virtualKeys.has('left')
         ? 1
         : 0);
-    const steerOut = applyLateralSteering(this.player, steerInput, realDt);
+    const steerOut = applyLateralSteering(
+      this.player,
+      steerInput,
+      realDt,
+      this.currentWeather.wetTurnPenaltyMult
+    );
 
     // 2. Organic Non-Periodic Pace Drift + Aero Speed Coupling (+2.2% vacuum, -2.5% turbulent drag)
     const driftOut = this.paceDrift.update({
@@ -739,7 +842,7 @@ export class GameEngine {
       maxSpeedMps: this.playerMaxSpeedMps,
     });
 
-    // 3. Separate Effort Speed (for Stamina/Fatigue/HR) vs Turn-Penalized Forward Speed
+    // 3. Separate Effort Speed (for Stamina/Fatigue/HR) vs Turn/Wind-Affected Forward Speed
     const maxAllowed = this.pacing.getMaxAchievableSpeed();
     const effortTarget =
       Math.min(driftOut.effortTargetSpeedMps, maxAllowed) * this.collision.getSpeedMultiplier();
@@ -752,24 +855,31 @@ export class GameEngine {
       Math.min(1, realDt * accelRate)
     );
 
-    // Shared positive acceleration energy cost (ignores free drafting speed boost!)
+    // Shared positive acceleration energy cost (includes light_rain wet-road factor, ignores free drafting!)
     const accelCost = applyAccelerationCost(
       this.playerEffortSpeedMps,
       this.prevPlayerEffortSpeedMps,
       realDt,
-      this.playerAccelScratch
+      this.playerAccelScratch,
+      this.currentWeather.wetAccelCostMult
     );
 
-    // Actual forward speed includes vacuum/drag speed effect AND 4–6% lateral turning loss
+    // Actual forward speed includes vacuum/drag, headwind/tailwind (shielded when drafting), & lateral turn loss
+    const windSpdMult = this.relWindScratch.openAirSpeedMult;
+    const effectiveWindSpdMult =
+      aeroZone === 'draft' && windSpdMult < 1.0 ? 1 + (windSpdMult - 1.0) * 0.25 : windSpdMult;
     this.player.speedMps =
-      this.playerEffortSpeedMps * driftOut.aeroSpeedMultiplier * steerOut.forwardSpeedFactor;
+      this.playerEffortSpeedMps *
+      driftOut.aeroSpeedMultiplier *
+      effectiveWindSpdMult *
+      steerOut.forwardSpeedFactor;
 
     const prevDist = this.player.distanceM;
     const distDelta = this.player.speedMps * raceDt;
     this.player.distanceM += distDelta;
     this.player.stridePhase += realDt * this.player.speedMps * 3.1;
 
-    // 4. Shared Absolute Elite Physiology Step (Stamina + Fatigue + HR + Zone 5 + Penalties)
+    // 4. Shared Absolute Physiology Step (Stamina + Fatigue + HR + Weather + Wind + Penalties)
     const physStep = this.pacing.stepSharedPhysiology({
       realDt,
       distanceDeltaM: distDelta,
@@ -779,6 +889,9 @@ export class GameEngine {
       aeroStaminaMultOverride: aeroStaminaMult,
       missedAidStations: this.aidStations.getMissedCount(),
       isDehydrated: this.latestSensationEffects.hasDryThroat,
+      weatherCardiacDriftMult: this.currentWeather.cardiacDriftMult,
+      weatherStaminaBaseMult: this.currentWeather.staminaBaseMult,
+      windOpenAirStaminaMult: this.relWindScratch.openAirStaminaMult,
       extraStaminaMult: this.latestSensationEffects.staminaDrainMult,
       extraFatigueMult: this.latestSensationEffects.fatigueMult,
       accelStaminaCost: accelCost.staminaCost,
@@ -905,12 +1018,13 @@ export class GameEngine {
 
     const hrSummary = this.heartRate.getRaceSummaryStats();
     const top1Label = BOT_TIERS[this.currentTop1Tier].label;
+    const vo2Label = `VO2max của bạn: ${this.currentPlayerVO2max.toFixed(1)}`;
     const raceMetaLabel =
       this.raceConfig.mode === 'bot'
         ? this.currentRaceScale !== null
-          ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)} • Đỉnh giải: ${top1Label}`
-          : `Giải Chuyên nghiệp • Đỉnh giải: ${top1Label}`
-        : `Đua Online • Đỉnh giải: ${top1Label}`;
+          ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)} • Đỉnh giải: ${top1Label} • ${vo2Label}`
+          : `Giải Chuyên nghiệp • Đỉnh giải: ${top1Label} • ${vo2Label}`
+        : `Đua Online • Đỉnh giải: ${top1Label} • ${vo2Label}`;
 
     this.hud.showFinishSummary({
       rank,
@@ -950,6 +1064,8 @@ export class GameEngine {
             return {
               tier: ai.tier,
               iq: ai.iq,
+              vo2max: ai.vo2max,
+              isGoldenContender: ai.isGoldenContender,
               traitSummary: ai.traitSummary,
               packSummary: formatBotPackSummary(
                 ai.initialPack,
@@ -978,6 +1094,8 @@ export class GameEngine {
         avgPaceSecPerKm: timeSec / 5,
         isPlayer: r.isPlayer,
         isAI: r.isAI,
+        vo2max: r.isPlayer ? this.currentPlayerVO2max : undefined,
+        isGoldenContender: r.isPlayer ? true : undefined,
         ...aiMeta,
       };
     });
@@ -1120,8 +1238,18 @@ export class GameEngine {
     this.tmpDesiredPos.lerpVectors(this.tmpFpvPos, this.tmpTpvPos, this.cameraBlend);
     this.tmpDesiredLook.lerpVectors(this.tmpFpvLook, this.tmpTpvLook, this.cameraBlend);
 
-    // During countdown, smoothly glide camera from scenic menu angle into FPV/TPV start position
-    if (this.phase === 'countdown') {
+    // During briefing, hold a scenic elevated view of the weather-lit starting line & runners.
+    // During countdown, smoothly glide camera from scenic angle into FPV/TPV start position.
+    if (this.phase === 'briefing') {
+      const ease = Math.min(1, realDt * 4.5);
+      this.tmpDesiredPos.set(this.player.x * 0.4, 3.25, 7.6);
+      this.tmpDesiredLook.set(this.player.x * 0.25, 1.3, -24);
+      this.camCurrentPos.lerp(this.tmpDesiredPos, ease);
+      this.camCurrentLook.lerp(this.tmpDesiredLook, ease);
+      this.camera.position.copy(this.camCurrentPos);
+      this.camera.lookAt(this.camCurrentLook);
+      this.playerMesh.setVisible(true);
+    } else if (this.phase === 'countdown') {
       const ease = Math.min(1, realDt * 6.0);
       this.camCurrentPos.lerp(this.tmpDesiredPos, ease);
       this.camCurrentLook.lerp(this.tmpDesiredLook, ease);
@@ -1173,15 +1301,17 @@ export class GameEngine {
       mesh.group.position.set(ai.x, 0, -ai.distanceM * WORLD_Z_PER_METER);
 
       // Tier 1 (Near: <= 28m ahead): full animation + subtle lean
-      // Rule 4B: Wake ribbon ONLY visible for runners immediately ahead (0 < dz <= 11m) & within 2.8m laterally
+      // Rule 4B: Individual wake ribbon hidden when runner is covered by a merged DraftingCluster shadow!
       if (dzAheadWorld <= 28) {
         mesh.setLateralLean(-(ai.lateralVelocity / MAX_LATERAL_SPEED) * 0.105);
         mesh.updateAnimation(ai.stridePhase, ai.speedMps);
         const allowWake =
           dzAheadWorld > 0.3 &&
           dzAheadWorld <= 11.0 &&
-          Math.abs(ai.x - this.player.x) <= 2.8;
-        mesh.updateWake(realDt, ai.speedMps, allowWake);
+          Math.abs(ai.x - this.player.x) <= 2.8 &&
+          !this.clusters.clusteredRunnerIds.has(ai.id) &&
+          this.relWindScratch.draftEffectiveness >= 0.15;
+        mesh.updateWake(realDt, ai.speedMps, allowWake, this.relWindScratch.wakeSkewRatio);
       } else {
         // Tier 2 (Mid: 28m .. 100m ahead): wake OFF, limb anim every 3rd frame
         if ((fc + i) % 3 === 0) {
@@ -1215,6 +1345,10 @@ export class GameEngine {
 
     if (this.phase === 'menu') {
       this.updateMenuScene(realDt);
+    } else if (this.phase === 'briefing') {
+      // Hold scenic elevated camera over the live weather-lit start line while Pre-Race Briefing is shown
+      this.updateRaceCamera(realDt);
+      this.updateAiMeshesWithLod(realDt);
     } else if (this.phase === 'countdown') {
       this.countdownTimer -= realDt;
       if (this.countdownTimer > 2) {
@@ -1263,6 +1397,21 @@ export class GameEngine {
       const sortedRunners = this.getAllRunners();
       sortRunnersByDistance(sortedRunners);
 
+      // Sample relative compass wind at current route distance (zero GC)
+      this.route.sampleRelativeWindAt(
+        this.player.distanceM,
+        this.currentWind,
+        Math.max(3.6, this.player.speedMps),
+        this.relWindScratch
+      );
+
+      // Rebuild merged DraftingClusters at ~6.6 Hz (zero GC)
+      this.clusterRebuildAccum += realDt;
+      if (this.clusterRebuildAccum >= 0.15) {
+        this.clusterRebuildAccum = 0;
+        this.clusters.rebuild(sortedRunners, this.relWindScratch.headwindMps);
+      }
+
       // Detect anti-spam two-way Player bait events (surge_bait / break_draft_bait)
       const baitEvent = this.baitTracker.update(
         realDt,
@@ -1272,8 +1421,17 @@ export class GameEngine {
         this.raceRealTimeSec
       );
 
-      // Update AI runners using sorted neighbor window + optional bait event
-      this.aiManager.update(realDt, raceDt, this.raceTimeSec, sortedRunners, baitEvent);
+      // Update AI runners using sorted neighbor window + Weather + Relative Wind + DraftingClusters
+      this.aiManager.update(
+        realDt,
+        raceDt,
+        this.raceTimeSec,
+        sortedRunners,
+        baitEvent,
+        this.currentWeather,
+        this.relWindScratch,
+        this.clusters
+      );
 
       // Sync Online peers
       this.syncRemotePlayers(realDt);
@@ -1282,8 +1440,15 @@ export class GameEngine {
       const sortedAfterAI = this.getAllRunners();
       sortRunnersByDistance(sortedAfterAI);
 
-      // Evaluate Player Aerodynamics (binary-search forward neighbor window)
-      const aeroEval = this.aero.updatePlayer(realDt, this.player, sortedAfterAI);
+      // Evaluate Player Aerodynamics (crosswind-skewed + merged DraftingClusters)
+      const aeroEval = this.aero.updatePlayer(
+        realDt,
+        this.player,
+        sortedAfterAI,
+        this.relWindScratch.wakeSkewRatio,
+        this.relWindScratch.draftEffectiveness,
+        this.clusters
+      );
 
       // Update Player (organic pace drift, weighted steering, shared AbsolutePhysiologyModel & HR)
       const playerStep = this.updatePlayer(
@@ -1304,7 +1469,7 @@ export class GameEngine {
         );
       }
 
-      // Detect overtakes & update Probabilistic 3-Slot Sensation System (zero-GC)
+      // Detect overtakes & update Probabilistic 3-Slot Sensation System (scaled by Weather Khô cổ risk)
       const others = this.getOtherRunners();
       this.detectPlayerOvertakes(others);
       this.latestSensationEffects = this.sensation.update({
@@ -1320,19 +1485,29 @@ export class GameEngine {
         missedAidStations: this.aidStations.getMissedCount(),
         unattendedSec: playerStep.unattendedSec,
         playerAdjustingPace: playerStep.playerAdjustingPace,
+        weatherDryThroatProbMult: this.currentWeather.dryThroatProbMult,
       });
 
-      // Update Camera & 3-Tier Bot LOD/Culling
+      // Update Camera, 3-Tier Bot LOD/Culling, & Pooled 3D Merged Cluster Shadows
       this.updateRaceCamera(realDt);
       this.updateAiMeshesWithLod(realDt);
+      this.clusterMeshPool.update(
+        realDt,
+        this.player.distanceM,
+        this.player.x,
+        this.clusters,
+        this.relWindScratch.wakeSkewRatio,
+        this.relWindScratch.draftEffectiveness
+      );
 
-      // Rule 4: Throttle HUD DOM updates to ~10 Hz (dirty-checked inside HudController)
+      // Rule 4: Throttle HUD DOM & 2D Minimap updates to ~10 Hz (dirty-checked inside HudController)
       this.hudUpdateAccum += realDt;
       if (this.aidStations.prompt.active) {
         this.hud.updateWaterPromptOnly(this.aidStations.prompt);
       }
       if (this.hudUpdateAccum >= 0.1) {
         this.hudUpdateAccum = 0;
+        this.hud.renderLiveMinimap(this.route, this.currentWind, this.player, others);
         this.hud.updateHud({
           distanceM: this.player.distanceM,
           raceTimeSec: this.raceTimeSec,
@@ -1365,6 +1540,7 @@ export class GameEngine {
     this.destroyed = true;
     cancelAnimationFrame(this.animationFrameId);
     this.clearOpponents();
+    this.clusterMeshPool.dispose(this.scene);
     this.firebaseSync?.leaveRoom();
     this.playerMesh.dispose();
     this.renderer.dispose();

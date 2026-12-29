@@ -129,17 +129,26 @@ body {
   text-shadow: 0 1px 6px rgba(2, 6, 23, 0.85), 0 0 2px rgba(2, 6, 23, 0.9);
 }
 
-/* Round AMOLED Running Watch (3-tier red-crosshair data layout + bottom 5-zone HR arc, zero logos) */
+/* Round AMOLED Running Watch (Top-Left, 3-tier red-crosshair + bottom 5-zone HR arc, zero logos) */
 .watch-shell {
-  width: clamp(146px, 36vh, 184px);
-  height: clamp(146px, 36vh, 184px);
+  width: clamp(124px, 31vh, 174px);
+  height: clamp(124px, 31vh, 174px);
   border-radius: 50%;
   background: #000000;
   border: 3px solid #20252f;
   box-shadow:
-    0 10px 26px rgba(2, 6, 23, 0.65),
+    0 8px 22px rgba(2, 6, 23, 0.62),
     0 0 0 1px rgba(255, 255, 255, 0.08),
     inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+/* Blank Minimalist 2D Canvas Minimap (Bottom-Left, NO backdrop-filter blur) */
+.minimap-shell {
+  width: clamp(106px, 27vh, 146px);
+  height: clamp(106px, 27vh, 146px);
+  border-radius: 14px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
 }
 
 @keyframes hrRedlinePulse {
@@ -186,6 +195,10 @@ body {
   #customize-slot-list button {
     padding-top: 0.35rem;
     padding-bottom: 0.35rem;
+  }
+  #briefing-card {
+    padding: 0.75rem 1rem;
+    gap: 0.6rem;
   }
 }
 

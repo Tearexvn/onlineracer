@@ -120,6 +120,9 @@ export class PacingSystem {
     aeroStaminaMultOverride?: number;
     missedAidStations: number;
     isDehydrated: boolean;
+    weatherCardiacDriftMult?: number;
+    weatherStaminaBaseMult?: number;
+    windOpenAirStaminaMult?: number;
     extraStaminaMult?: number;
     extraFatigueMult?: number;
     accelStaminaCost: number;

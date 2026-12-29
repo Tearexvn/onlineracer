@@ -9,7 +9,55 @@ export type AppScreenState =
   | 'RACING'
   | 'FINISHED';
 
-export type RacePhase = 'menu' | 'countdown' | 'racing' | 'finished';
+export type RacePhase = 'menu' | 'briefing' | 'countdown' | 'racing' | 'finished';
+
+export type WeatherTypeId = 'cool_clear' | 'harsh_sun' | 'humid_muggy' | 'light_rain';
+
+export type CompassDirectionId = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
+
+export interface WeatherCondition {
+  id: WeatherTypeId;
+  label: string;
+  tempC: number;
+  humidityPct: number;
+  cardiacDriftMult: number;
+  staminaBaseMult: number;
+  dryThroatProbMult: number;
+  wetTurnPenaltyMult: number;
+  wetAccelCostMult: number;
+  skyHex: number;
+  fogHex: number;
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  hemiIntensity: number;
+  sunHex: number;
+  sunIntensity: number;
+}
+
+export interface WindCondition {
+  /** Compass direction wind blows FROM (e.g. NE = blows from North-East toward South-West) */
+  fromDirectionId: CompassDirectionId;
+  fromShortLabel: string;
+  fromFullLabel: string;
+  fromBearingDeg: number;
+  /** Compass bearing wind blows TOWARD (fromBearingDeg + 180) mod 360 */
+  blowTowardDeg: number;
+  speedKmh: number;
+  speedMps: number;
+  intensityLabel: string; // 'Gió nhẹ' | 'Gió vừa' | 'Gió mạnh'
+}
+
+export interface RelativeWindSample {
+  routeHeadingDeg: number;
+  headwindMps: number; // >0 headwind, <0 tailwind
+  crosswindFromRightMps: number; // >0 blows from runner's right toward left
+  /** Lateral shift (world m) of wake shadow per world m behind runner (-left, +right) */
+  wakeSkewRatio: number;
+  openAirStaminaMult: number;
+  openAirSpeedMult: number;
+  /** 0..1 effective drafting benefit (drops toward 0 if strong tailwind matches runner speed) */
+  draftEffectiveness: number;
+}
 
 export type RaceMode = 'bot' | 'online';
 
@@ -231,8 +279,10 @@ export interface AIRunnerState extends RunnerState {
   isAI: true;
   tier: BotTierId;
   iq: number;
+  vo2max: number; // Individual bell-curve VO2max (1 decimal place)
+  sustainablePaceSec: number; // Derived directly from vo2max via vo2maxToSustainablePaceSec()
   baseSpeedMps: number;
-  eliteCruiseSpeedMps: number; // Smart cruise ceiling for fast Elite bots (<3:15 target)
+  eliteCruiseSpeedMps: number; // Smart cruise ceiling derived from individual VO2max
   hadBadDay: boolean;
   fatigueResist: number;
   flaws: BotFlawId[];
@@ -270,6 +320,7 @@ export interface AIRunnerState extends RunnerState {
   eliteKickLaunchM?: number; // 4300..4500m for kick_specialist, 4000m for long_drive
   isTop2Challenger: boolean; // True when top2Tier stepped up aggressively into Lead Pack
   isSmallRaceContender: boolean; // True for 1–2 boosted Strong Amateur leaders when top1Tier === 'strong_amateur'
+  isGoldenContender: boolean; // True for the 1–2 top Golden Bots matched within <=3s/5km of Player
 
   // Dynamic pack tactics state (updated at ~6.6 Hz by PackCoordinator)
   initialPack: BotPackId;
@@ -317,6 +368,8 @@ export interface LeaderboardEntry {
   isAI?: boolean;
   tier?: BotTierId;
   iq?: number;
+  vo2max?: number;
+  isGoldenContender?: boolean;
   traitSummary?: string;
   packSummary?: string;
   personalitySummary?: string;

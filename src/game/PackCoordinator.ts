@@ -65,20 +65,22 @@ export class PackCoordinator {
     dissolved: false,
   };
 
-  // Dynamic top1Tier anchoring so Lead Pack & Chase Pack always scale cleanly to the race's strongest tier
+  // Dynamic top1Tier & actual leadReferencePaceSec (derived from top1Tier live average VO2max!)
   private top1Tier: BotTierId = 'elite';
+  private leadReferencePaceSec: number = PHYSIOLOGY_TIERS.elite.sustainablePaceSec;
 
   // Pre-allocated scratch arrays (zero per-frame GC allocation)
   private readonly leadMembers: AIRunnerState[] = [];
   private readonly chaseMembers: AIRunnerState[] = [];
   private tickAccum = 0;
 
-  public reset(top1Tier: BotTierId = 'elite'): void {
+  public reset(top1Tier: BotTierId = 'elite', leadReferencePaceSec?: number): void {
     this.top1Tier = top1Tier;
+    this.leadReferencePaceSec =
+      leadReferencePaceSec ?? PHYSIOLOGY_TIERS[top1Tier].sustainablePaceSec;
     this.tickAccum = 0;
-    const basePace = PHYSIOLOGY_TIERS[top1Tier].sustainablePaceSec;
-    const leadStartPace = basePace + DYNAMIC_PACK_AGGRESSION_CONFIG.leadOpeningOffsetSec;
-    const chaseStartPace = basePace + DYNAMIC_PACK_AGGRESSION_CONFIG.chaseOpeningOffsetSec;
+    const leadStartPace = this.leadReferencePaceSec + DYNAMIC_PACK_AGGRESSION_CONFIG.leadOpeningOffsetSec;
+    const chaseStartPace = this.leadReferencePaceSec + DYNAMIC_PACK_AGGRESSION_CONFIG.chaseOpeningOffsetSec;
     this.resetPack(this.leadPack, -0.9, 1000 / leadStartPace);
     this.resetPack(this.chasePack, 0.5, 1000 / chaseStartPace);
   }
@@ -316,19 +318,13 @@ export class PackCoordinator {
 
   private computePackTargetSpeed(pack: PackState): number {
     const d = pack.anchorDistM;
-    const top1Pace = PHYSIOLOGY_TIERS[this.top1Tier].sustainablePaceSec;
+    // Anchored directly to live top1Tier average VO2max pace for THIS race!
+    const top1Pace = this.leadReferencePaceSec;
     const dyn = DYNAMIC_PACK_AGGRESSION_CONFIG;
 
     if (pack.id === 'lead_pack') {
-      // Scale Lead Pack pace cleanly to actual `top1Tier` (Elite 3:28->3:21, Semi-Pro 3:37->3:30, Strong Amateur 4:06->3:59)
-      const openPace =
-        this.top1Tier === 'elite'
-          ? PACK_CONFIG.leadOpeningPaceEliteSec
-          : top1Pace + dyn.leadOpeningOffsetSec;
-      const squeezePace =
-        this.top1Tier === 'elite'
-          ? PACK_CONFIG.leadSqueezePaceEliteSec
-          : top1Pace + dyn.leadSqueezeOffsetSec;
+      const openPace = top1Pace + dyn.leadOpeningOffsetSec;
+      const squeezePace = top1Pace + dyn.leadSqueezeOffsetSec;
 
       if (d <= PACK_CONFIG.leadSqueezeStartM) {
         const ramp = clamp(d / PACK_CONFIG.leadSqueezeStartM, 0, 1);
@@ -346,19 +342,10 @@ export class PackCoordinator {
       return 1000 / pace;
     }
 
-    // Chase Pack pace schedule (~12–22s/km slower than Lead Pack, scaled to `top1Tier`)
-    const chaseOpen =
-      this.top1Tier === 'elite'
-        ? PACK_CONFIG.chaseOpeningPaceSec
-        : top1Pace + dyn.chaseOpeningOffsetSec;
-    const chaseSqueeze =
-      this.top1Tier === 'elite'
-        ? PACK_CONFIG.chaseSqueezePaceSec
-        : top1Pace + dyn.chaseSqueezeOffsetSec;
-    const chaseSurge =
-      this.top1Tier === 'elite'
-        ? PACK_CONFIG.chaseSurgePaceSec
-        : top1Pace + dyn.chaseSurgeOffsetSec;
+    // Chase Pack pace schedule (~12–22s/km slower than Lead Pack, scaled to live top1 VO2max)
+    const chaseOpen = top1Pace + dyn.chaseOpeningOffsetSec;
+    const chaseSqueeze = top1Pace + dyn.chaseSqueezeOffsetSec;
+    const chaseSurge = top1Pace + dyn.chaseSurgeOffsetSec;
 
     if (d <= PACK_CONFIG.leadSqueezeStartM) {
       const ramp = clamp(d / PACK_CONFIG.leadSqueezeStartM, 0, 1);
@@ -389,7 +376,8 @@ export class PackCoordinator {
   public getPackGuidance(
     bot: AIRunnerState,
     raceTimeSec: number,
-    out: PackGuidanceOutput
+    out: PackGuidanceOutput,
+    wakeSkewRatio = 0
   ): PackGuidanceOutput {
     out.active = false;
     out.isPuller = false;
@@ -404,7 +392,7 @@ export class PackCoordinator {
 
     out.packDissolved = pack.dissolved;
     if (pack.dissolved) {
-      // Pack has entered final breakup (4.2km+): bots race individually using smart_kick!
+      // Pack has entered final breakup (4.0km+): bots race individually using smart_kick!
       return out;
     }
 
@@ -418,26 +406,32 @@ export class PackCoordinator {
 
     if (isPuller) {
       out.targetX = clamp(pack.anchorX, -RUNNER_MAX_X + 0.55, RUNNER_MAX_X - 0.55);
-      // Slight gentle lead cushion so drafters sit cleanly behind puller
       const aheadOfAnchor = bot.distanceM - pack.anchorDistM;
       const pullCorrection = clamp((3.2 - aheadOfAnchor) * 0.03, -0.1, 0.12);
       out.targetSpeedMps = pack.targetSpeedMps + pullCorrection;
       return out;
     }
 
-    // Staggered 2-column drafting train (safe outside collision radius, squarely inside slipstream!)
+    // Staggered 2-column echelon: smart drafters shift leeward (downwind) under crosswind!
     const slot = Math.max(1, bot.packSlotIndex);
-    const col = (slot - 1) % 2; // 0 = directly behind puller, 1 = parallel offset train
+    const col = (slot - 1) % 2;
     const row = Math.floor((slot - 1) / 2) + 1;
 
     const baseColX = col === 0 ? pack.anchorX : pack.anchorX + colOffset;
+    const echelonShiftX = hasDraftSkill
+      ? clamp(row * PACK_CONFIG.columnSpacingM * 0.28 * wakeSkewRatio, -1.6, 1.6)
+      : 0;
 
     // Bots WITHOUT `smart_drafting` drift laterally in/out of the slipstream pocket organically
     const lateralImperfection = hasDraftSkill
       ? Math.sin(raceTimeSec * 0.25 + bot.noiseOffset) * 0.07
       : Math.sin(raceTimeSec * 0.72 + bot.noiseOffset) * 0.78;
 
-    out.targetX = clamp(baseColX + lateralImperfection, -RUNNER_MAX_X + 0.55, RUNNER_MAX_X - 0.55);
+    out.targetX = clamp(
+      baseColX + echelonShiftX + lateralImperfection,
+      -RUNNER_MAX_X + 0.55,
+      RUNNER_MAX_X - 0.55
+    );
 
     const idealDistM =
       pack.anchorDistM -
