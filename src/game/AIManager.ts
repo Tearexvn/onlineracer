@@ -1,5 +1,6 @@
 import {
   AIRunnerState,
+  AmateurRaceScale,
   BotTournamentId,
   RelativeWindSample,
   RunnerState,
@@ -15,9 +16,16 @@ export class AIManager {
 
   public generateField(
     tournamentId: BotTournamentId,
-    remotePlayerCount = 0
+    remotePlayerCount = 0,
+    forcedScale?: AmateurRaceScale,
+    forcedSharedVO2max?: number
   ): GeneratedField {
-    const field = generateTournamentField(tournamentId, remotePlayerCount);
+    const field = generateTournamentField(
+      tournamentId,
+      remotePlayerCount,
+      forcedScale,
+      forcedSharedVO2max
+    );
     this.psychology.reset(field.top1Tier, field.leadReferencePaceSec);
     this.runners = field.bots;
     return field;

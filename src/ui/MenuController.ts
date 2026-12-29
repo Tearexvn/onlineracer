@@ -23,6 +23,7 @@ export interface MenuCallbacks {
   onScreenChange: (state: AppScreenState) => void;
   onProfileChange: (profile: RunnerProfile) => void;
   onLaunchRace: (profile: RunnerProfile, config: RaceConfig) => void;
+  onQuickMatch: (profile: RunnerProfile) => void;
   onCancelMatchmaking: () => void;
 }
 
@@ -38,6 +39,10 @@ export class MenuController {
   private readonly menuGearSummary = document.getElementById('menu-gear-summary')!;
   private readonly nameEditPopover = document.getElementById('name-edit-popover')!;
   private readonly playerNameInput = document.getElementById('player-name-input') as HTMLInputElement;
+  private readonly menuServerDot = document.getElementById('menu-server-dot')!;
+  private readonly menuServerText = document.getElementById('menu-server-text')!;
+  private readonly btnQuickMatch = document.getElementById('btn-menu-quick-match') as HTMLButtonElement;
+  private readonly menuQuickMatchSub = document.getElementById('menu-quick-match-sub')!;
 
   // Customize elements
   private readonly customizeSlotList = document.getElementById('customize-slot-list')!;
@@ -49,6 +54,10 @@ export class MenuController {
 
   // Mode Select elements
   private readonly modeOnlinePill = document.getElementById('mode-online-pill')!;
+  private readonly modeServerDot = document.getElementById('mode-server-dot')!;
+  private readonly modeServerText = document.getElementById('mode-server-text')!;
+
+  private serverOnline = false;
 
   // Race Setup elements
   private readonly setupModeTitle = document.getElementById('setup-mode-title')!;
@@ -63,11 +72,15 @@ export class MenuController {
   private readonly btnSetupLaunch = document.getElementById('btn-setup-launch')!;
 
   // Matchmaking elements
+  private readonly matchmakingBadge = document.getElementById('matchmaking-badge')!;
+  private readonly matchmakingHeadline = document.getElementById('matchmaking-headline')!;
   private readonly matchmakingTimer = document.getElementById('matchmaking-timer')!;
   private readonly matchmakingProgress = document.getElementById('matchmaking-progress')!;
   private readonly matchmakingRoom = document.getElementById('matchmaking-room')!;
   private readonly matchmakingPlayers = document.getElementById('matchmaking-players')!;
+  private readonly matchmakingRoster = document.getElementById('matchmaking-roster')!;
   private readonly matchmakingNote = document.getElementById('matchmaking-note')!;
+  private prevMatchmakingRosterKey = '';
 
   public runnerProfile: RunnerProfile;
   public raceConfig: RaceConfig;
@@ -150,6 +163,15 @@ export class MenuController {
     });
 
     // Main Menu Primary Buttons
+    this.btnQuickMatch.addEventListener('click', () => {
+      if (!this.serverOnline) return;
+      this.closeNamePopover();
+      this.callbacks.onQuickMatch({
+        ...this.runnerProfile,
+        gear: { ...this.runnerProfile.gear },
+      });
+    });
+
     document.getElementById('btn-menu-start')!.addEventListener('click', () => {
       this.closeNamePopover();
       this.showScreen('MODE_SELECT');
@@ -228,11 +250,52 @@ export class MenuController {
     this.menuGearSummary.textContent = `${body.name} • Trang bị cơ bản`;
   }
 
+  public setServerOnline(online: boolean): void {
+    this.serverOnline = online;
+    this.renderOnlineStatus();
+  }
+
   private renderOnlineStatus(): void {
-    if (isFirebaseConfigured()) {
-      this.modeOnlinePill.textContent = 'Firebase Sẵn sàng';
-      this.setupOnlineStatus.textContent = 'Đã kết nối Firebase — Chờ ghép người chơi thật 10 giây.';
+    const label = this.serverOnline ? 'Server: Online' : 'Server: Offline';
+    const dotClass = this.serverOnline
+      ? 'w-2 h-2 rounded-full bg-emerald-400 shrink-0'
+      : 'w-2 h-2 rounded-full bg-rose-500 shrink-0';
+
+    if (this.menuServerText.textContent !== label) {
+      this.menuServerText.textContent = label;
+    }
+    if (this.menuServerDot.className !== dotClass) {
+      this.menuServerDot.className = dotClass;
+    }
+
+    if (this.modeServerText.textContent !== label) {
+      this.modeServerText.textContent = label;
+    }
+    if (this.modeServerDot.className !== dotClass) {
+      this.modeServerDot.className = dotClass;
+    }
+
+    if (this.serverOnline) {
+      this.btnQuickMatch.disabled = false;
+      this.btnQuickMatch.classList.remove('opacity-60', 'cursor-not-allowed');
+      this.btnQuickMatch.classList.add('cursor-pointer');
+      this.menuQuickMatchSub.textContent = 'Online • Tối đa 15 người + Bot (Quy mô TB)';
+      this.modeOnlinePill.textContent = 'Server Online';
+      this.setupOnlineStatus.textContent =
+        'Đã kết nối Firebase (Singapore) — Chờ ghép người chơi thật 10 giây.';
+    } else if (isFirebaseConfigured()) {
+      this.btnQuickMatch.disabled = true;
+      this.btnQuickMatch.classList.add('opacity-60', 'cursor-not-allowed');
+      this.btnQuickMatch.classList.remove('cursor-pointer');
+      this.menuQuickMatchSub.textContent = 'Server Offline — Chơi đơn Đấu Bot bên dưới';
+      this.modeOnlinePill.textContent = 'Offline Fallback';
+      this.setupOnlineStatus.textContent =
+        'Mất kết nối máy chủ — Vẫn có thể chạy bình thường với dàn Bot tự lấp phòng.';
     } else {
+      this.btnQuickMatch.disabled = true;
+      this.btnQuickMatch.classList.add('opacity-60', 'cursor-not-allowed');
+      this.btnQuickMatch.classList.remove('cursor-pointer');
+      this.menuQuickMatchSub.textContent = 'Cần kết nối Server Online';
       this.modeOnlinePill.textContent = 'Ghép phòng 10s';
       this.setupOnlineStatus.textContent =
         'Chưa điền key Firebase — Chờ 10s và tự lấp đầy bằng Bot khi xuất phát.';
@@ -477,10 +540,14 @@ export class MenuController {
   }
 
   public showMatchmaking(roomId: string, firebaseReady: boolean): void {
+    this.matchmakingBadge.textContent = 'Đang tìm phòng Online';
+    this.matchmakingHeadline.textContent = 'Đang chờ người chơi khác...';
     this.matchmakingRoom.textContent = roomId;
-    this.matchmakingPlayers.textContent = '1';
+    this.matchmakingPlayers.textContent = '1 / 15';
     this.matchmakingTimer.textContent = '10';
     this.matchmakingProgress.style.width = '100%';
+    this.matchmakingRoster.innerHTML = '';
+    this.prevMatchmakingRosterKey = '';
     this.matchmakingNote.textContent = firebaseReady
       ? 'Đang chờ người chơi thật khác vào phòng. Hết 10 giây sẽ tự động lấp đầy bằng Bot.'
       : 'Chưa điền key Firebase — Hệ thống vẫn đếm ngược 10 giây và tự động lấp đầy bằng Bot.';
@@ -488,10 +555,58 @@ export class MenuController {
     this.showScreen('MATCHMAKING');
   }
 
+  public showQuickMatchWaiting(): void {
+    this.matchmakingBadge.textContent = 'Giải Phong trào • Quy mô Trung bình';
+    this.matchmakingHeadline.textContent = 'Đang tìm phòng Quick Match...';
+    this.matchmakingRoom.textContent = 'Đang kết nối...';
+    this.matchmakingPlayers.textContent = '1 / 15';
+    this.matchmakingTimer.textContent = '12';
+    this.matchmakingProgress.style.width = '100%';
+    this.matchmakingRoster.innerHTML = '';
+    this.prevMatchmakingRosterKey = '';
+    this.matchmakingNote.textContent =
+      'Tất cả người chơi thật dùng chung 1 VO2max & 1 thời tiết/gió. Hết giờ chờ, Bot tự lấp đủ 25–30 VĐV.';
+
+    this.showScreen('MATCHMAKING');
+  }
+
+  public updateQuickMatchWaiting(params: {
+    roomId: string;
+    secondsLeft: number;
+    totalWaitSec: number;
+    playerNames: string[];
+    maxPlayers: number;
+    isHost: boolean;
+  }): void {
+    const sec = Math.max(0, Math.ceil(params.secondsLeft));
+    const count = Math.max(1, params.playerNames.length);
+    this.matchmakingRoom.textContent = params.roomId;
+    this.matchmakingHeadline.textContent = `Đang ghép trận: ${count} / ${params.maxPlayers} • Tự bắt đầu sau ${sec}s...`;
+    this.matchmakingTimer.textContent = String(sec);
+    this.matchmakingPlayers.textContent = `${count} / ${params.maxPlayers}`;
+    const pct = Math.max(0, Math.min(100, (params.secondsLeft / Math.max(1, params.totalWaitSec)) * 100));
+    this.matchmakingProgress.style.width = `${pct.toFixed(1)}%`;
+
+    const rosterKey = params.playerNames.join('|');
+    if (rosterKey !== this.prevMatchmakingRosterKey) {
+      this.prevMatchmakingRosterKey = rosterKey;
+      this.matchmakingRoster.innerHTML = '';
+      for (let i = 0; i < params.playerNames.length; i++) {
+        const pill = document.createElement('span');
+        pill.className =
+          'px-2 py-0.5 rounded-full bg-white border border-slate-300 text-[10px] font-bold text-slate-800';
+        pill.textContent = params.playerNames[i];
+        this.matchmakingRoster.appendChild(pill);
+      }
+    }
+  }
+
   public updateMatchmaking(secondsLeft: number, totalHumanPlayers: number): void {
-    this.matchmakingTimer.textContent = String(Math.max(0, Math.ceil(secondsLeft)));
+    const sec = Math.max(0, Math.ceil(secondsLeft));
+    this.matchmakingTimer.textContent = String(sec);
+    this.matchmakingHeadline.textContent = `Đang ghép phòng: ${totalHumanPlayers} / 15 • Xuất phát sau ${sec}s...`;
     const pct = Math.max(0, Math.min(100, (secondsLeft / 10) * 100));
     this.matchmakingProgress.style.width = `${pct.toFixed(1)}%`;
-    this.matchmakingPlayers.textContent = String(totalHumanPlayers);
+    this.matchmakingPlayers.textContent = `${totalHumanPlayers} / 15`;
   }
 }

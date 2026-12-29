@@ -366,6 +366,7 @@ export interface LeaderboardEntry {
   avgPaceSecPerKm: number;
   isPlayer?: boolean;
   isAI?: boolean;
+  isRemote?: boolean;
   tier?: BotTierId;
   iq?: number;
   vo2max?: number;

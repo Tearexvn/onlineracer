@@ -9,6 +9,8 @@ export interface RunnerMeshOptions {
   singletColor?: number;
   showNameTag?: boolean;
   includeWake?: boolean;
+  /** Subtle white headband accent to distinguish real human players on track */
+  isRemoteHuman?: boolean;
 }
 
 // =========================================================
@@ -20,6 +22,7 @@ interface SharedRunnerAssets {
   shortsGeo: THREE.BoxGeometry;
   headGeo: THREE.BoxGeometry;
   hairGeo: THREE.BoxGeometry;
+  headbandGeo: THREE.BoxGeometry;
   armUpperGeo: THREE.BoxGeometry;
   armLowerGeo: THREE.BoxGeometry;
   legUpperGeo: THREE.BoxGeometry;
@@ -31,6 +34,7 @@ interface SharedRunnerAssets {
   hairMat: THREE.MeshLambertMaterial;
   shoeMat: THREE.MeshLambertMaterial;
   bibMat: THREE.MeshBasicMaterial;
+  headbandMat: THREE.MeshBasicMaterial;
   singletMats: Map<number, THREE.MeshLambertMaterial>;
 }
 
@@ -44,6 +48,7 @@ function getSharedAssets(): SharedRunnerAssets {
       shortsGeo: new THREE.BoxGeometry(0.4, 0.22, 0.25),
       headGeo: new THREE.BoxGeometry(0.24, 0.26, 0.24),
       hairGeo: new THREE.BoxGeometry(0.25, 0.1, 0.25),
+      headbandGeo: new THREE.BoxGeometry(0.265, 0.05, 0.265),
       armUpperGeo: new THREE.BoxGeometry(0.11, 0.14, 0.11),
       armLowerGeo: new THREE.BoxGeometry(0.11 * 0.92, 0.32, 0.11 * 0.92),
       legUpperGeo: new THREE.BoxGeometry(0.15, 0.22, 0.16),
@@ -55,6 +60,7 @@ function getSharedAssets(): SharedRunnerAssets {
       hairMat: new THREE.MeshLambertMaterial({ color: 0x1e1b18 }),
       shoeMat: new THREE.MeshLambertMaterial({ color: 0xf8fafc }),
       bibMat: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      headbandMat: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
       singletMats: new Map<number, THREE.MeshLambertMaterial>(),
     };
   }
@@ -122,6 +128,13 @@ export class RunnerMesh {
     const hair = new THREE.Mesh(assets.hairGeo, assets.hairMat);
     hair.position.y = 1.68;
     this.torsoGroup.add(hair);
+
+    // Subtle sky-blue runner headband to help spot real remote human players cleanly
+    if (options.isRemoteHuman) {
+      const band = new THREE.Mesh(assets.headbandGeo, assets.headbandMat);
+      band.position.y = 1.62;
+      this.torsoGroup.add(band);
+    }
 
     // Arms (pivoted at shoulders)
     this.leftArm = this.createArm(assets, singletMat);
@@ -253,6 +266,12 @@ export class RunnerMesh {
 
   public setVisible(visible: boolean): void {
     this.group.visible = visible;
+  }
+
+  public setNameTagOpacity(alpha: number): void {
+    if (this.nameSprite) {
+      (this.nameSprite.material as THREE.SpriteMaterial).opacity = 0.86 * alpha;
+    }
   }
 
   public dispose(): void {

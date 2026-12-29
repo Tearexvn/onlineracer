@@ -58,7 +58,21 @@ import { SensationSystem } from './SensationSystem';
 import { applyLateralSteering, MAX_LATERAL_SPEED } from './SteeringPhysics';
 import { AccelerationCostOutput, applyAccelerationCost } from './AccelerationCost';
 import { FirebaseSync } from '../network/FirebaseSync';
+import { NetworkSyncManager } from '../network/NetworkSyncManager';
+import { withSeededMathRandom } from '../utils/seededRandom';
 import { HudController } from '../ui/HudController';
+
+export interface QuickMatchSessionParams {
+  roomId: string;
+  matchSeed: number;
+  sharedVO2max: number;
+  myPlayerId: string;
+  humanOrder: string[];
+  briefingEndAt: number;
+  startAt: number;
+  networkSync: NetworkSyncManager;
+  getServerNow: () => number;
+}
 
 export interface GameEngineCallbacks {
   onRaceFinished?: () => void;
@@ -118,6 +132,8 @@ export class GameEngine {
   };
   public raceConfig: RaceConfig = { ...DEFAULT_RACE_CONFIG };
   private firebaseSync: FirebaseSync | null = null;
+  private quickMatchSession: QuickMatchSessionParams | null = null;
+  private lastPlayerFinalTimeSec = 0;
 
   private screenState: AppScreenState = 'MAIN_MENU';
   private phase: RacePhase = 'menu';
@@ -405,6 +421,8 @@ export class GameEngine {
       if (this.phase !== 'menu') {
         this.clearOpponents();
         this.firebaseSync?.leaveRoom();
+        this.quickMatchSession?.networkSync.detach();
+        this.quickMatchSession = null;
         this.keys.clear();
         this.virtualKeys.clear();
         this.phase = 'menu';
@@ -445,6 +463,8 @@ export class GameEngine {
     config: RaceConfig,
     firebaseSync: FirebaseSync | null
   ): void {
+    this.quickMatchSession?.networkSync.detach();
+    this.quickMatchSession = null;
     this.runnerProfile = { ...profile, gear: { ...profile.gear } };
     this.raceConfig = { ...config };
     this.firebaseSync = config.mode === 'online' ? firebaseSync : null;
@@ -568,10 +588,207 @@ export class GameEngine {
   }
 
   /**
+   * Starts a synchronized Quick Match Online session (`Giải Phong trào • Quy mô Trung bình`):
+   * - Uses deterministic `matchSeed` so ALL real players share identical Weather, Wind,
+   *   Route heading, 3 Aid Stations, Bot roster, and Golden Contenders without syncing Bots.
+   * - Locks ALL real players in the room to `session.sharedVO2max`.
+   * - Opens a synchronized 5–6s Pre-Race Briefing before launching the 3-2-1 countdown together.
+   */
+  public startQuickMatchBriefing(
+    profile: RunnerProfile,
+    session: QuickMatchSessionParams
+  ): void {
+    this.firebaseSync?.leaveRoom();
+    this.firebaseSync = null;
+    this.quickMatchSession = session;
+
+    this.runnerProfile = { ...profile, gear: { ...profile.gear } };
+    this.raceConfig = {
+      mode: 'online',
+      tournamentId: 'amateur_race',
+      roomId: session.roomId,
+      distanceKm: 5,
+      eventId: 'free_run',
+    };
+
+    this.screenState = 'RACING';
+    this.keys.clear();
+    this.virtualKeys.clear();
+    this.clearOpponents();
+
+    const humanCount = Math.max(1, session.humanOrder.length);
+    const remoteHumanCount = Math.max(0, humanCount - 1);
+
+    // Deterministic seeded race setup: identical Weather, Wind, Route heading, & Bots across all players!
+    const grid = withSeededMathRandom(session.matchSeed, () => {
+      this.currentWeather = rollWeatherCondition();
+      this.currentWind = rollWindCondition();
+      this.route.randomizeHeading();
+      return this.aiManager.generateField(
+        'amateur_race',
+        remoteHumanCount,
+        'medium',
+        session.sharedVO2max
+      );
+    });
+
+    for (const ai of grid.bots) {
+      const mesh = createRunnerMesh({
+        name: ai.name,
+        singletColor: ai.color,
+        showNameTag: false,
+        includeWake: true,
+      });
+      mesh.group.position.set(ai.x, 0, -ai.distanceM * WORLD_Z_PER_METER);
+      this.scene.add(mesh.group);
+      this.aiMeshes.set(ai.id, mesh);
+    }
+
+    this.applySkyAndLights(this.currentWeather);
+    this.clusterMeshPool.hideAll();
+    this.clusterRebuildAccum = 1.0;
+
+    this.currentRaceScale = 'medium';
+    this.currentTop1Tier = grid.top1Tier;
+    this.currentPlayerVO2max = session.sharedVO2max;
+
+    // Reset race runtime state
+    this.player.id = session.myPlayerId;
+    this.player.name = profile.name;
+    this.player.lateralVelocity = 0;
+    this.player.speedMps = 0;
+    this.player.finished = false;
+    this.player.finishTimeSec = null;
+    this.player.stridePhase = 0;
+
+    this.playerEffortSpeedMps = 0;
+    this.prevPlayerEffortSpeedMps = 0;
+    this.playerAccelScratch.accelMps2 = 0;
+    this.playerAccelScratch.staminaCost = 0;
+    this.playerAccelScratch.fatigueCost = 0;
+    this.playerAccelScratch.hrBoostBpm = 0;
+    this.raceTimeSec = 0;
+    this.raceRealTimeSec = 0;
+    this.lastSplitKm = 0;
+    this.lastSplitTimeSec = 0;
+    this.splits = [];
+    this.cameraMode = 'FPV';
+    this.cameraBlend = 0;
+    this.prevAheadIds.clear();
+    this.smoothHeadBobMult = 1.0;
+    this.smoothFovBonus = 0;
+    this.smoothFpvRoll = 0;
+
+    this.pacing.reset(grid.playerSustainablePaceSec);
+    this.collision.reset();
+    this.aidStations.reset();
+    this.aero.reset();
+    this.heartRate.reset();
+    this.paceDrift.reset();
+    this.sensation.reset();
+    this.baitTracker.reset();
+
+    this.playerMaxSpeedMps = this.pacing.getMaxAchievableSpeed();
+    this.targetSpeedMps = clamp(
+      1000 / (grid.playerSustainablePaceSec + 32),
+      MIN_SPEED_MPS,
+      this.playerMaxSpeedMps
+    );
+
+    // Spread real human players cleanly across front 2 rows so nobody overlaps at start
+    const myIdx = Math.max(0, session.humanOrder.indexOf(session.myPlayerId));
+    const row = myIdx < 8 ? 0 : 1;
+    const colsInRow = row === 0 ? Math.min(8, humanCount) : Math.max(1, humanCount - 8);
+    const colIdx = row === 0 ? myIdx : myIdx - 8;
+    const startX =
+      colsInRow <= 1
+        ? 0
+        : -3.6 + (colIdx / (colsInRow - 1)) * 7.2;
+    const startDistM = row === 0 ? 0 : -3.4;
+
+    this.player.x = clamp(startX, -4.2, 4.2);
+    this.player.targetX = this.player.x;
+    this.player.distanceM = startDistM;
+
+    for (const bot of grid.bots) {
+      if (bot.distanceM > this.player.distanceM) {
+        this.prevAheadIds.add(bot.id);
+      }
+    }
+
+    this.playerMesh.group.position.set(
+      this.player.x,
+      0,
+      -this.player.distanceM * WORLD_Z_PER_METER
+    );
+    this.playerMesh.group.rotation.y = 0;
+
+    // Attach 5–8 Hz live sync & push initial start coordinates immediately
+    session.networkSync.attachRoom(
+      session.roomId,
+      session.myPlayerId,
+      session.sharedVO2max,
+      () => this.refreshFinishSummaryIfFinished()
+    );
+    session.networkSync.pushLocalState(
+      {
+        x: this.player.x,
+        z: this.player.distanceM,
+        speed: 0,
+        pace: 0,
+        hr: 76,
+        status: 'briefing',
+        finishTime: null,
+      },
+      true
+    );
+
+    const remainBriefingSec = Math.max(0, (session.briefingEndAt - session.getServerNow()) / 1000);
+    this.phase = 'briefing';
+    this.hud.showBriefing({
+      title: 'Ghép trận Online • Quy mô Trung bình',
+      playerVO2max: this.currentPlayerVO2max,
+      weather: this.currentWeather,
+      wind: this.currentWind,
+      route: this.route,
+      tacticalHint: buildBriefingTacticalHint(this.currentWeather, this.currentWind, this.route),
+      syncedAutoStartSec: remainBriefingSec,
+    });
+  }
+
+  /**
+   * Triggers synchronized 3-2-1 countdown for Quick Match (aligns exact launch to `session.startAt`).
+   */
+  public beginQuickMatchCountdown(): void {
+    if (this.phase !== 'briefing' || !this.quickMatchSession) return;
+
+    this.hud.showRaceHud();
+    this.hud.setCameraMode(this.cameraMode);
+    this.hud.setModeBadge(
+      this.raceConfig,
+      true,
+      this.quickMatchSession.networkSync.remotePlayers.size,
+      'medium'
+    );
+
+    const countdownLabel = `Ghép trận Online • Quy mô Trung bình  |  VO2max chung: ${this.currentPlayerVO2max.toFixed(1)}`;
+    const remainingSec = (this.quickMatchSession.startAt - this.quickMatchSession.getServerNow()) / 1000;
+    this.phase = 'countdown';
+    this.countdownTimer = clamp(remainingSec, 0.5, 3.5);
+    this.hud.setCountdown(String(Math.min(3, Math.max(1, Math.ceil(this.countdownTimer)))), countdownLabel);
+    this.hud.renderLiveMinimap(this.route, this.currentWind, this.player, this.getOtherRunners());
+  }
+
+  public isQuickMatchActive(): boolean {
+    return this.quickMatchSession !== null;
+  }
+
+  /**
    * Called when user clicks "Bắt đầu chạy" in the Pre-Race Briefing card.
    */
   public confirmBriefingStart(): void {
     if (this.phase !== 'briefing') return;
+    if (this.quickMatchSession) return; // Quick Match transitions automatically on server clock
 
     this.hud.showRaceHud();
     this.hud.setCameraMode(this.cameraMode);
@@ -603,6 +820,8 @@ export class GameEngine {
   public returnToMainMenu(): void {
     this.clearOpponents();
     this.firebaseSync?.leaveRoom();
+    this.quickMatchSession?.networkSync.detach();
+    this.quickMatchSession = null;
     this.keys.clear();
     this.virtualKeys.clear();
     this.phase = 'menu';
@@ -687,7 +906,85 @@ export class GameEngine {
     return grid;
   }
 
-  private syncRemotePlayers(realDt: number): void {
+  private syncRemotePlayers(realDt: number, raceDt = 0): void {
+    if (this.quickMatchSession) {
+      const sync = this.quickMatchSession.networkSync;
+      sync.stepInterpolation(realDt, raceDt);
+
+      const incoming = sync.remotePlayers;
+      this.hud.setModeBadge(this.raceConfig, true, incoming.size, 'medium');
+
+      for (const [id, mesh] of this.remoteMeshes.entries()) {
+        if (!incoming.has(id)) {
+          this.scene.remove(mesh.group);
+          mesh.dispose();
+          this.remoteMeshes.delete(id);
+          this.remoteRunners.delete(id);
+        }
+      }
+
+      for (const [id, data] of incoming.entries()) {
+        let runner = this.remoteRunners.get(id);
+        if (!runner) {
+          runner = {
+            id,
+            name: data.name || 'Người chơi',
+            bibNumber: 900,
+            isPlayer: false,
+            isAI: false,
+            isRemote: true,
+            color: data.color || 0x38bdf8,
+            distanceM: data.distanceM,
+            x: data.x,
+            targetX: data.targetX,
+            lateralVelocity: 0,
+            speedMps: data.speedMps,
+            finished: data.finished,
+            finishTimeSec: data.finishTimeSec,
+            stridePhase: 0,
+          };
+          this.remoteRunners.set(id, runner);
+
+          const mesh = createRunnerMesh({
+            name: runner.name,
+            singletColor: runner.color,
+            showNameTag: true,
+            includeWake: true,
+            isRemoteHuman: true,
+          });
+          this.scene.add(mesh.group);
+          this.remoteMeshes.set(id, mesh);
+        } else {
+          runner.distanceM = data.distanceM;
+          runner.x = data.x;
+          runner.targetX = data.targetX;
+          runner.speedMps = data.speedMps;
+          runner.finished = data.finished;
+          runner.finishTimeSec = data.finishTimeSec;
+        }
+
+        runner.stridePhase += realDt * Math.max(0.5, runner.speedMps) * 3.1;
+        const mesh = this.remoteMeshes.get(id)!;
+        const dzAheadWorld = (runner.distanceM - this.player.distanceM) * WORLD_Z_PER_METER;
+        const behindLimit = this.cameraMode === 'TPV' ? -16 : -3.5;
+        const isVisible = dzAheadWorld >= behindLimit && dzAheadWorld <= 100 && data.fadeAlpha > 0.05;
+        mesh.setVisible(isVisible);
+        if (isVisible) {
+          mesh.setNameTagOpacity(data.fadeAlpha);
+          mesh.group.position.set(runner.x, 0, -runner.distanceM * WORLD_Z_PER_METER);
+          mesh.updateAnimation(runner.stridePhase, runner.speedMps);
+          const allowWake =
+            dzAheadWorld > 0.3 &&
+            dzAheadWorld <= 11.0 &&
+            Math.abs(runner.x - this.player.x) <= 2.8 &&
+            !this.clusters.clusteredRunnerIds.has(runner.id) &&
+            this.relWindScratch.draftEffectiveness >= 0.15;
+          mesh.updateWake(realDt, runner.speedMps, allowWake, this.relWindScratch.wakeSkewRatio);
+        }
+      }
+      return;
+    }
+
     if (!this.firebaseSync) return;
 
     const incoming = this.firebaseSync.remotePlayers;
@@ -947,16 +1244,28 @@ export class GameEngine {
     this.playerMesh.updateAnimation(this.player.stridePhase, this.player.speedMps);
     this.playerMesh.updateWake(realDt, this.player.speedMps, false);
 
-    // 8. Broadcast to Firebase in Online mode
-    this.firebaseSync?.pushPlayerState({
-      name: this.player.name,
-      color: this.player.color,
-      distanceM: this.player.distanceM,
-      x: this.player.x,
-      speedMps: this.player.speedMps,
-      finished: this.player.finished,
-      finishTimeSec: this.player.finishTimeSec,
-    });
+    // 8. Broadcast to Firebase in Online / Quick Match mode (5–8 Hz throttled)
+    if (this.quickMatchSession) {
+      this.quickMatchSession.networkSync.pushLocalState({
+        x: this.player.x,
+        z: this.player.distanceM,
+        speed: this.player.speedMps,
+        pace: this.player.speedMps > 0.5 ? 1000 / this.player.speedMps : 0,
+        hr: hrSnap.currentHR,
+        status: 'racing',
+        finishTime: null,
+      });
+    } else {
+      this.firebaseSync?.pushPlayerState({
+        name: this.player.name,
+        color: this.player.color,
+        distanceM: this.player.distanceM,
+        x: this.player.x,
+        speedMps: this.player.speedMps,
+        finished: this.player.finished,
+        finishTimeSec: this.player.finishTimeSec,
+      });
+    }
 
     if (this.player.distanceM >= RACE_DISTANCE_M) {
       this.finishRace();
@@ -979,6 +1288,25 @@ export class GameEngine {
     const finalTime =
       this.splits.length === 5 ? this.splits[4].cumulativeTimeSec : this.raceTimeSec;
     this.player.finishTimeSec = finalTime;
+    this.lastPlayerFinalTimeSec = finalTime;
+
+    if (this.quickMatchSession) {
+      this.quickMatchSession.networkSync.pushLocalState(
+        {
+          x: this.player.x,
+          z: RACE_DISTANCE_M,
+          speed: 0,
+          pace: finalTime / 5,
+          hr: Math.round(this.heartRate.getRaceSummaryStats().avgHR),
+          status: 'finished',
+          finishTime: finalTime,
+        },
+        true
+      );
+      this.renderQuickMatchFinishSummary(finalTime);
+      this.callbacks.onRaceFinished?.();
+      return;
+    }
 
     this.firebaseSync?.pushPlayerState(
       {
@@ -1018,13 +1346,14 @@ export class GameEngine {
 
     const hrSummary = this.heartRate.getRaceSummaryStats();
     const top1Label = BOT_TIERS[this.currentTop1Tier].label;
-    const vo2Label = `VO2max của bạn: ${this.currentPlayerVO2max.toFixed(1)}`;
+    const vo2Label = `VO2max: ${this.currentPlayerVO2max.toFixed(1)}`;
+    const condLabel = `${this.currentWeather.label} ${this.currentWeather.tempC}°C • Gió ${this.currentWind.fromShortLabel} ${this.currentWind.speedKmh}km/h`;
     const raceMetaLabel =
       this.raceConfig.mode === 'bot'
         ? this.currentRaceScale !== null
-          ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)} • Đỉnh giải: ${top1Label} • ${vo2Label}`
-          : `Giải Chuyên nghiệp • Đỉnh giải: ${top1Label} • ${vo2Label}`
-        : `Đua Online • Đỉnh giải: ${top1Label} • ${vo2Label}`;
+          ? `Giải Phong trào • ${formatAmateurScaleLabel(this.currentRaceScale)} • ${condLabel} • Đỉnh: ${top1Label} • ${vo2Label}`
+          : `Giải Chuyên nghiệp • ${condLabel} • Đỉnh: ${top1Label} • ${vo2Label}`
+        : `Đua Online • ${condLabel} • Đỉnh: ${top1Label} • ${vo2Label}`;
 
     this.hud.showFinishSummary({
       rank,
@@ -1040,6 +1369,34 @@ export class GameEngine {
     });
 
     this.callbacks.onRaceFinished?.();
+  }
+
+  private renderQuickMatchFinishSummary(finalTime: number): void {
+    const allRunners = this.getAllRunners();
+    const { rank, standings } = this.buildFinalStandings(allRunners, finalTime);
+    const hrSummary = this.heartRate.getRaceSummaryStats();
+    const top1Label = BOT_TIERS[this.currentTop1Tier].label;
+    const condLabel = `${this.currentWeather.label} ${this.currentWeather.tempC}°C • Gió ${this.currentWind.fromShortLabel} ${this.currentWind.speedKmh}km/h`;
+    const raceMetaLabel = `Ghép trận Online • Quy mô Trung bình • ${condLabel} • Đỉnh: ${top1Label} • VO2max chung: ${this.currentPlayerVO2max.toFixed(1)}`;
+
+    this.hud.showFinishSummary({
+      rank,
+      totalRunners: standings.length,
+      totalTimeSec: finalTime,
+      waterSuccessCount: this.aidStations.successCount,
+      avgHR: hrSummary.avgHR,
+      maxHR: hrSummary.maxHR,
+      splits: this.splits,
+      standings,
+      isOnlineLeaderboard: true,
+      raceMetaLabel,
+    });
+  }
+
+  private refreshFinishSummaryIfFinished(): void {
+    if (this.phase === 'finished' && this.screenState === 'FINISHED' && this.quickMatchSession) {
+      this.renderQuickMatchFinishSummary(this.lastPlayerFinalTimeSec);
+    }
   }
 
   private buildFinalStandings(
@@ -1094,11 +1451,29 @@ export class GameEngine {
         avgPaceSecPerKm: timeSec / 5,
         isPlayer: r.isPlayer,
         isAI: r.isAI,
-        vo2max: r.isPlayer ? this.currentPlayerVO2max : undefined,
+        isRemote: r.isRemote,
+        vo2max: r.isPlayer || r.isRemote ? this.currentPlayerVO2max : undefined,
         isGoldenContender: r.isPlayer ? true : undefined,
         ...aiMeta,
       };
     });
+
+    // Include any Quick Match remote players who already finished and exited the room
+    if (this.quickMatchSession) {
+      const seenRemoteIds = new Set(allRunners.filter((r) => r.isRemote).map((r) => r.id));
+      for (const rec of this.quickMatchSession.networkSync.finishedRecords.values()) {
+        if (seenRemoteIds.has(rec.id)) continue;
+        entries.push({
+          name: rec.name,
+          finishTimeSec: rec.finishTimeSec,
+          avgPaceSecPerKm: rec.finishTimeSec / 5,
+          isPlayer: false,
+          isAI: false,
+          isRemote: true,
+          vo2max: rec.vo2max,
+        });
+      }
+    }
 
     entries.sort((a, b) => a.finishTimeSec - b.finishTimeSec);
     const rank = Math.max(1, entries.findIndex((e) => e.isPlayer) + 1);
@@ -1347,10 +1722,25 @@ export class GameEngine {
       this.updateMenuScene(realDt);
     } else if (this.phase === 'briefing') {
       // Hold scenic elevated camera over the live weather-lit start line while Pre-Race Briefing is shown
+      if (this.quickMatchSession) {
+        const remainBriefingSec =
+          (this.quickMatchSession.briefingEndAt - this.quickMatchSession.getServerNow()) / 1000;
+        this.hud.updateBriefingAutoCountdown(remainBriefingSec);
+        this.syncRemotePlayers(realDt, 0);
+        // Auto-transition to synchronized 3-2-1 countdown when briefing timer expires
+        if (remainBriefingSec <= 0) {
+          this.beginQuickMatchCountdown();
+        }
+      }
       this.updateRaceCamera(realDt);
       this.updateAiMeshesWithLod(realDt);
     } else if (this.phase === 'countdown') {
-      this.countdownTimer -= realDt;
+      if (this.quickMatchSession) {
+        this.countdownTimer =
+          (this.quickMatchSession.startAt - this.quickMatchSession.getServerNow()) / 1000;
+      } else {
+        this.countdownTimer -= realDt;
+      }
       if (this.countdownTimer > 2) {
         this.hud.setCountdown('3');
       } else if (this.countdownTimer > 1) {
@@ -1364,7 +1754,7 @@ export class GameEngine {
         this.hud.showToast('XUẤT PHÁT! Giữ nhịp ổn định để chinh phục 5km.', 'success');
       }
       const hrSnap = this.heartRate.updateCountdown(realDt, this.pacing.phys);
-      this.syncRemotePlayers(realDt);
+      this.syncRemotePlayers(realDt, 0);
       this.updateRaceCamera(realDt);
       this.updateAiMeshesWithLod(realDt);
 
@@ -1433,8 +1823,8 @@ export class GameEngine {
         this.clusters
       );
 
-      // Sync Online peers
-      this.syncRemotePlayers(realDt);
+      // Sync Online / Quick Match peers with smooth interpolation
+      this.syncRemotePlayers(realDt, raceDt);
 
       // Re-sort quickly after AI movement (almost sorted -> ~30 comparisons)
       const sortedAfterAI = this.getAllRunners();

@@ -101,6 +101,9 @@ export class HudController {
   private readonly finishSplitsBody = document.getElementById('finish-splits-body')!;
   private readonly finishLeaderboard = document.getElementById('finish-leaderboard')!;
   private readonly finishLbSource = document.getElementById('finish-lb-source')!;
+  private readonly btnBriefingStart = document.getElementById('btn-briefing-start') as HTMLButtonElement;
+  private readonly btnBriefingBack = document.getElementById('btn-briefing-back') as HTMLButtonElement;
+  private prevBriefingAutoSec = -1;
 
   private toastTimeout: number | null = null;
   // Dirty-checking cache so DOM/SVG nodes are ONLY mutated when values genuinely change (Rule 4)
@@ -142,6 +145,7 @@ export class HudController {
     wind: WindCondition;
     route: RouteSystem;
     tacticalHint: string;
+    syncedAutoStartSec?: number | null;
   }): void {
     this.hudEl.classList.add('hidden');
     this.finishScreenEl.classList.add('hidden');
@@ -157,11 +161,32 @@ export class HudController {
     this.briefingRouteLabel.textContent = `Đường chạy hướng ${params.route.directionFullLabel} (${params.route.directionShortLabel})`;
     this.briefingHint.textContent = params.tacticalHint;
 
+    this.prevBriefingAutoSec = -1;
+    if (params.syncedAutoStartSec !== undefined && params.syncedAutoStartSec !== null) {
+      this.btnBriefingStart.disabled = true;
+      this.btnBriefingStart.classList.add('opacity-90', 'cursor-default');
+      this.btnBriefingBack.textContent = '← Rời phòng';
+      this.updateBriefingAutoCountdown(params.syncedAutoStartSec);
+    } else {
+      this.btnBriefingStart.disabled = false;
+      this.btnBriefingStart.classList.remove('opacity-90', 'cursor-default');
+      this.btnBriefingStart.textContent = 'Bắt đầu chạy';
+      this.btnBriefingBack.textContent = '← Quay lại';
+    }
+
     this.briefingMinimap.render({
       route: params.route,
       wind: params.wind,
       previewOnly: true,
     });
+  }
+
+  public updateBriefingAutoCountdown(secondsLeft: number): void {
+    const sec = Math.max(0, Math.ceil(secondsLeft));
+    if (sec === this.prevBriefingAutoSec) return;
+    this.prevBriefingAutoSec = sec;
+    this.btnBriefingStart.textContent =
+      sec > 0 ? `Tự xuất phát sau ${sec}s...` : 'Đang vào vạch xuất phát...';
   }
 
   public hideBriefing(): void {
@@ -618,7 +643,7 @@ export class HudController {
       .join('');
 
     this.finishLbSource.textContent = params.isOnlineLeaderboard
-      ? 'Online Top 10'
+      ? 'Kết quả phòng Online (Cập nhật trực tiếp)'
       : 'Bấm vào dòng Bot để xem IQ';
 
     // Render full standings table with Rank | Name | Tier | Time | Avg Pace + click-to-toggle IQ detail
@@ -628,15 +653,20 @@ export class HudController {
       const isBotWithMeta = Boolean(entry.isAI && entry.tier);
       const highlight = entry.isPlayer
         ? 'bg-emerald-100/90 text-emerald-950 font-black'
-        : isBotWithMeta
-          ? 'hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer'
-          : 'text-slate-700 font-semibold';
+        : entry.isRemote
+          ? 'bg-sky-50/90 text-sky-950 font-bold'
+          : isBotWithMeta
+            ? 'hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer'
+            : 'text-slate-700 font-semibold';
       tr.className = highlight;
 
       let tierBadgeHtml = '<span class="text-[10px] text-slate-400">—</span>';
       if (entry.isPlayer) {
         tierBadgeHtml =
           '<span class="inline-block px-1.5 py-0.5 rounded-md border border-emerald-500 bg-emerald-200/80 text-emerald-900 text-[9px] font-black uppercase">Bạn</span>';
+      } else if (entry.isRemote) {
+        tierBadgeHtml =
+          '<span class="inline-block px-1.5 py-0.5 rounded-md border border-sky-500 bg-sky-100 text-sky-900 text-[9px] font-black whitespace-nowrap">Người chơi</span>';
       } else if (entry.tier) {
         const tierSpec = BOT_TIERS[entry.tier];
         tierBadgeHtml = `<span class="inline-block px-1.5 py-0.5 rounded-md border ${tierSpec.badgeClass} text-[9px] font-black whitespace-nowrap">${tierSpec.label}</span>`;

@@ -1,12 +1,7 @@
 /**
- * Cấu hình Firebase Realtime Database.
- * Để bật chế độ đua Online đồng bộ nhiều người chơi thật & lưu Bảng xếp hạng chung:
- * 1. Tạo dự án trên https://console.firebase.google.com/
- * 2. Bật Realtime Database (chế độ test hoặc thiết lập rules phù hợp).
- * 3. Điền thông số ứng dụng Web vào đối tượng `firebaseConfig` bên dưới.
- *
- * Nếu để trống (mặc định), trò chơi tự động chạy chế độ Offline/AI Fallback
- * với 14 VĐV AI ngay lập tức mà không phát sinh lỗi.
+ * Cấu hình Firebase Realtime Database (project: onlinerunner-cd73b, asia-southeast1).
+ * Nếu mất mạng hoặc Firebase gặp sự cố, game tự động fallback sang chế độ Offline/AI
+ * mà không ảnh hưởng đến trải nghiệm đua 5km.
  */
 export interface FirebaseAppConfig {
   apiKey: string;
@@ -16,16 +11,18 @@ export interface FirebaseAppConfig {
   storageBucket: string;
   messagingSenderId: string;
   appId: string;
+  measurementId?: string;
 }
 
 export const firebaseConfig: FirebaseAppConfig = {
-  apiKey: '',
-  authDomain: '',
-  databaseURL: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: 'AIzaSyCE9EOYPlHOkeXj0KYG1hQSDkYHV5c4Xjw',
+  authDomain: 'onlinerunner-cd73b.firebaseapp.com',
+  databaseURL: 'https://onlinerunner-cd73b-default-rtdb.asia-southeast1.firebasedatabase.app',
+  projectId: 'onlinerunner-cd73b',
+  storageBucket: 'onlinerunner-cd73b.firebasestorage.app',
+  messagingSenderId: '256399905832',
+  appId: '1:256399905832:web:73ae24eb26ada5ec8b911d',
+  measurementId: 'G-GR1574Y44Q',
 };
 
 export function isFirebaseConfigured(): boolean {

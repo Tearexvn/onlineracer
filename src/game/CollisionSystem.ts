@@ -17,11 +17,14 @@ export interface CollisionResult {
 export class CollisionSystem {
   public slowTimer = 0;
   private cooldown = 0;
+  /** Dedicated anti-jitter cooldown (0.5s) for Player-vs-Remote-Player collisions */
+  private remoteCooldown = 0;
   private readonly resultScratch: CollisionResult = { collided: false, pushX: 0, otherName: null };
 
   public reset(): void {
     this.slowTimer = 0;
     this.cooldown = 0;
+    this.remoteCooldown = 0;
   }
 
   public getSpeedMultiplier(): number {
@@ -31,6 +34,7 @@ export class CollisionSystem {
   /**
    * Sweep-and-prune collision resolution using an already distance-sorted runner list.
    * Only checks immediate neighbors with |dz| <= COLLISION_RADIUS_M (zero N*N scan, zero allocations).
+   * Applies soft-clamped lateral separation & 0.5s cooldown for real Remote Players to prevent network jitter.
    */
   public resolve(
     realDt: number,
@@ -44,12 +48,16 @@ export class CollisionSystem {
     if (this.cooldown > 0) {
       this.cooldown = Math.max(0, this.cooldown - realDt);
     }
+    if (this.remoteCooldown > 0) {
+      this.remoteCooldown = Math.max(0, this.remoteCooldown - realDt);
+    }
 
     const inStartGrace = raceRealTimeSec < 2.8;
     const pushScale = inStartGrace ? 0.35 : 1.0;
     const sepStrength = inStartGrace ? 0.35 : 0.85;
 
     let collided = false;
+    let collidedWithRemote = false;
     let totalPushX = 0;
     let hitName: string | null = null;
 
@@ -76,20 +84,45 @@ export class CollisionSystem {
             const dist = Math.sqrt(Math.max(distSq, 0.0001));
             const overlap = 1.0 - dist;
             const dirX = Math.abs(pdx) > 0.02 ? Math.sign(pdx) : player.x >= 0 ? -1 : 1;
-            const nudge = dirX * (0.35 + overlap * 0.55) * COLLISION_RADIUS_X * pushScale;
 
-            player.x = clamp(player.x + nudge * Math.min(1, realDt * 14), -RUNNER_MAX_X, RUNNER_MAX_X);
-            if (other.isAI) {
-              other.x = clamp(other.x - nudge * 0.5 * Math.min(1, realDt * 14), -RUNNER_MAX_X, RUNNER_MAX_X);
-              // Unified collision slowdown applies identically to Bots as well
-              if (!inStartGrace) {
-                (other as AIRunnerState).collisionSlowTimer = COLLISION_SLOW_DURATION;
+            if (other.isRemote) {
+              // Soft-clamped separation against remote human player (prevents lag teleporting)
+              const softNudge = clamp(
+                dirX * (0.2 + overlap * 0.32) * COLLISION_RADIUS_X * pushScale,
+                -0.28,
+                0.28
+              );
+              player.x = clamp(
+                player.x + softNudge * Math.min(1, realDt * 9),
+                -RUNNER_MAX_X,
+                RUNNER_MAX_X
+              );
+              totalPushX += softNudge;
+              collided = true;
+              collidedWithRemote = true;
+              hitName = other.name;
+            } else {
+              const nudge = dirX * (0.35 + overlap * 0.55) * COLLISION_RADIUS_X * pushScale;
+              player.x = clamp(
+                player.x + nudge * Math.min(1, realDt * 14),
+                -RUNNER_MAX_X,
+                RUNNER_MAX_X
+              );
+              if (other.isAI) {
+                other.x = clamp(
+                  other.x - nudge * 0.5 * Math.min(1, realDt * 14),
+                  -RUNNER_MAX_X,
+                  RUNNER_MAX_X
+                );
+                // Unified collision slowdown applies identically to Bots as well
+                if (!inStartGrace) {
+                  (other as AIRunnerState).collisionSlowTimer = COLLISION_SLOW_DURATION;
+                }
               }
+              totalPushX += nudge;
+              collided = true;
+              hitName = other.name;
             }
-
-            totalPushX += nudge;
-            collided = true;
-            hitName = other.name;
           }
         } else if (a.isAI && b.isAI) {
           const dirX = Math.abs(dx) > 0.02 ? Math.sign(dx) : (i & 1) === 0 ? 1 : -1;
@@ -108,12 +141,22 @@ export class CollisionSystem {
       }
     }
 
-    if (collided && !inStartGrace && this.cooldown <= 0) {
-      this.slowTimer = COLLISION_SLOW_DURATION;
-      this.cooldown = 0.75;
+    let triggeredHit = false;
+    if (collided && !inStartGrace) {
+      if (collidedWithRemote) {
+        if (this.remoteCooldown <= 0) {
+          this.slowTimer = Math.max(this.slowTimer, COLLISION_SLOW_DURATION * 0.85);
+          this.remoteCooldown = 0.5; // 0.5s anti-jitter cooldown (within 0.4–0.6s)
+          triggeredHit = true;
+        }
+      } else if (this.cooldown <= 0) {
+        this.slowTimer = COLLISION_SLOW_DURATION;
+        this.cooldown = 0.75;
+        triggeredHit = true;
+      }
     }
 
-    this.resultScratch.collided = collided && !inStartGrace && this.cooldown >= 0.72;
+    this.resultScratch.collided = triggeredHit;
     this.resultScratch.pushX = totalPushX;
     this.resultScratch.otherName = hitName;
     return this.resultScratch;

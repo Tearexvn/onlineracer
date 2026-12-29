@@ -104,17 +104,29 @@
           </div>
         </div>
 
-        <!-- Clickable Runner Name Tag (Quick Inline Edit) -->
+        <!-- Clickable Runner Name Tag (Quick Inline Edit) + Compact Server Status Pill -->
         <div class="relative">
-          <button
-            id="btn-edit-name"
-            type="button"
-            class="poly-btn-sm rounded-xl px-3.5 py-1.5 flex items-center gap-2 text-xs font-extrabold text-slate-900 cursor-pointer"
-          >
-            <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-            <span id="menu-runner-name">Runner VN</span>
-            <span class="text-slate-400 text-[11px]">✎</span>
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              id="btn-edit-name"
+              type="button"
+              class="poly-btn-sm rounded-xl px-3.5 py-1.5 flex items-center gap-2 text-xs font-extrabold text-slate-900 cursor-pointer"
+            >
+              <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+              <span id="menu-runner-name">Runner VN</span>
+              <span class="text-slate-400 text-[11px]">✎</span>
+            </button>
+
+            <!-- Compact Firebase Realtime DB Status Indicator (flat rgba, NO backdrop-filter) -->
+            <div
+              id="menu-server-status"
+              class="px-2.5 py-1.5 rounded-xl bg-slate-950/78 border border-white/15 flex items-center gap-1.5 text-[11px] font-bold text-slate-200 select-none"
+              title="Trạng thái kết nối Firebase Realtime Database"
+            >
+              <span id="menu-server-dot" class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>
+              <span id="menu-server-text">Server: Offline</span>
+            </div>
+          </div>
 
           <!-- Inline Name Edit Popover -->
           <div
@@ -145,24 +157,34 @@
       </div>
 
       <!-- Right-Aligned Menu Stack -->
-      <div class="absolute right-4 sm:right-7 lg:right-10 top-1/2 -translate-y-1/2 flex flex-col gap-3.5 w-[210px] sm:w-[250px] lg:w-[280px] pointer-events-auto">
+      <div class="absolute right-4 sm:right-7 lg:right-10 top-1/2 -translate-y-1/2 flex flex-col gap-2.5 sm:gap-3 w-[215px] sm:w-[255px] lg:w-[285px] pointer-events-auto">
+        <button
+          id="btn-menu-quick-match"
+          type="button"
+          disabled
+          class="poly-btn-sky rounded-2xl px-5 py-3 sm:py-3.5 text-center cursor-not-allowed opacity-60 flex flex-col items-center justify-center"
+        >
+          <span class="text-base sm:text-xl font-black tracking-wide">GHÉP TRẬN NHANH</span>
+          <span id="menu-quick-match-sub" class="text-[10px] sm:text-[11px] font-bold text-sky-100 mt-0.5">Cần kết nối Server Online</span>
+        </button>
+
         <button
           id="btn-menu-start"
           type="button"
-          class="poly-btn-primary rounded-2xl px-6 py-4 sm:py-5 text-center cursor-pointer flex flex-col items-center justify-center"
+          class="poly-btn-primary rounded-2xl px-5 py-3 sm:py-4 text-center cursor-pointer flex flex-col items-center justify-center"
         >
-          <span class="text-xl sm:text-2xl font-black tracking-wide">BẮT ĐẦU</span>
-          <span class="text-[11px] font-bold text-orange-100 mt-0.5">Chọn chế độ &amp; xuất phát</span>
+          <span class="text-lg sm:text-2xl font-black tracking-wide">BẮT ĐẦU</span>
+          <span class="text-[10px] sm:text-[11px] font-bold text-orange-100 mt-0.5">Chơi đơn Đấu Bot &amp; Phòng riêng</span>
         </button>
 
         <button
           id="btn-menu-customize"
           type="button"
-          class="poly-btn-light rounded-2xl px-5 py-3.5 text-left cursor-pointer flex items-center justify-between gap-2"
+          class="poly-btn-light rounded-2xl px-4 py-2.5 sm:py-3 text-left cursor-pointer flex items-center justify-between gap-2"
         >
           <div class="flex flex-col">
-            <span class="text-sm sm:text-base font-black text-slate-900 tracking-tight">VĐV &amp; TRANG BỊ</span>
-            <span id="menu-gear-summary" class="text-[11px] font-semibold text-slate-500">Tiêu chuẩn • Trang bị cơ bản</span>
+            <span class="text-xs sm:text-sm font-black text-slate-900 tracking-tight">VĐV &amp; TRANG BỊ</span>
+            <span id="menu-gear-summary" class="text-[10px] sm:text-[11px] font-semibold text-slate-500">Tiêu chuẩn • Trang bị cơ bản</span>
           </div>
           <span class="text-slate-900 font-black text-lg">›</span>
         </button>
@@ -280,7 +302,14 @@
           Chọn Chế Độ Thi Đấu
         </div>
 
-        <div class="w-20 hidden sm:block"></div>
+        <div
+          id="mode-server-status"
+          class="mr-10 px-2.5 py-1.5 rounded-xl bg-slate-950/82 border border-white/15 flex items-center gap-1.5 text-[11px] font-bold text-slate-200 shrink-0"
+          title="Trạng thái kết nối Firebase Realtime Database"
+        >
+          <span id="mode-server-dot" class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>
+          <span id="mode-server-text">Server: Offline</span>
+        </div>
       </div>
 
       <!-- Center: 2 Large Horizontal Side-by-Side Mode Cards -->
@@ -434,44 +463,47 @@
     </div>
 
     <!-- ========================================================= -->
-    <!-- 5. MATCHMAKING OVERLAY (Online 10s Countdown)             -->
+    <!-- 5. MATCHMAKING OVERLAY (Quick Match / Online Waiting)     -->
     <!-- ========================================================= -->
     <div id="screen-matchmaking" class="fixed inset-0 z-30 hidden items-center justify-center bg-slate-950/60 p-4">
-      <div class="poly-card rounded-3xl p-5 sm:p-7 w-full max-w-md flex flex-col items-center text-center gap-4">
+      <div class="poly-card rounded-3xl p-4 sm:p-6 w-full max-w-md flex flex-col items-center text-center gap-3">
         <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-100 border-2 border-slate-900 text-sky-900 text-[11px] font-black uppercase">
           <span class="w-2 h-2 rounded-full bg-sky-500 animate-pulse"></span>
-          Đang tìm phòng Online
+          <span id="matchmaking-badge">Ghép trận nhanh • Quy mô Trung bình</span>
         </div>
 
         <div>
-          <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">Xuất phát sau</div>
-          <div id="matchmaking-timer" class="text-5xl sm:text-6xl font-black text-slate-900 tabular-nums leading-none mt-1">10</div>
+          <div id="matchmaking-headline" class="text-xs sm:text-sm font-black text-slate-800 tabular-nums">
+            Đang ghép trận: 1 / 15 • Tự bắt đầu sau 12s...
+          </div>
+          <div id="matchmaking-timer" class="text-4xl sm:text-5xl font-black text-slate-900 tabular-nums leading-none mt-1.5">12</div>
         </div>
 
-        <div class="w-full h-3 rounded-full bg-slate-200 border-2 border-slate-900 overflow-hidden">
+        <div class="w-full h-2.5 rounded-full bg-slate-200 border-2 border-slate-900 overflow-hidden">
           <div id="matchmaking-progress" class="h-full bg-sky-500 transition-[width] duration-200" style="width: 100%;"></div>
         </div>
 
-        <div class="w-full rounded-2xl bg-slate-100 border-2 border-slate-900 p-3 flex flex-col gap-1.5 text-xs">
+        <div class="w-full rounded-2xl bg-slate-100 border-2 border-slate-900 p-2.5 flex flex-col gap-1.5 text-xs">
           <div class="flex items-center justify-between">
-            <span class="font-bold text-slate-500">Mã phòng</span>
-            <span id="matchmaking-room" class="font-mono font-black text-slate-900">race-5k-open</span>
+            <span class="font-bold text-slate-500">Phòng</span>
+            <span id="matchmaking-room" class="font-mono font-black text-slate-900 text-[11px]">Đang tìm...</span>
           </div>
           <div class="flex items-center justify-between">
             <span class="font-bold text-slate-500">Người chơi thật</span>
-            <span id="matchmaking-players" class="font-black text-emerald-600 tabular-nums">1</span>
+            <span id="matchmaking-players" class="font-black text-emerald-600 tabular-nums">1 / 15</span>
           </div>
-          <div id="matchmaking-note" class="pt-1.5 mt-1 border-t border-slate-300 text-[11px] font-semibold text-slate-600 text-left">
-            Hết 10 giây hệ thống sẽ tự động điền thêm Bot cho đủ 15 VĐV và vào vạch xuất phát.
+          <div id="matchmaking-roster" class="flex flex-wrap gap-1 pt-1"></div>
+          <div id="matchmaking-note" class="pt-1.5 mt-0.5 border-t border-slate-300 text-[10.5px] font-semibold text-slate-600 text-left">
+            Hết giờ chờ, Bot sẽ tự lấp đầy đủ 25–30 VĐV và đồng bộ Pre-Race Briefing cho cả phòng.
           </div>
         </div>
 
         <button
           id="btn-cancel-matchmaking"
           type="button"
-          class="poly-btn-light w-full py-2.5 rounded-xl text-xs sm:text-sm font-black cursor-pointer"
+          class="poly-btn-light w-full py-2 rounded-xl text-xs sm:text-sm font-black cursor-pointer"
         >
-          Hủy &amp; Quay lại
+          Hủy
         </button>
       </div>
     </div>

@@ -358,7 +358,8 @@ function assignTop1EndgamePersonality(bot: AIRunnerState, includeSurgeResponse: 
 export function generateTournamentField(
   tournamentId: BotTournamentId,
   remotePlayerCount = 0,
-  forcedScale?: AmateurRaceScale
+  forcedScale?: AmateurRaceScale,
+  forcedSharedVO2max?: number
 ): GeneratedField {
   const spec = BOT_TOURNAMENTS[tournamentId];
   const baseCount =
@@ -554,12 +555,12 @@ export function generateTournamentField(
   const goldenBots = rankedForGolden.slice(0, goldenBotSlots);
 
   // Anchor VO2max preserves natural race-to-race diversity based on the race's strongest rolled runner
+  // (or locks cleanly to room's `forcedSharedVO2max` in synchronized Quick Match Online rooms)
   const topDist = VO2MAX_CONFIG.tiers[top1Tier];
-  const anchorVO2 = clamp(
-    Math.round(goldenBots[0].vo2max * 10) / 10,
-    topDist.min + 0.4,
-    topDist.max
-  );
+  const anchorVO2 =
+    forcedSharedVO2max !== undefined
+      ? Math.round(forcedSharedVO2max * 10) / 10
+      : clamp(Math.round(goldenBots[0].vo2max * 10) / 10, topDist.min + 0.4, topDist.max);
 
   // Compute exact allowable VO2max half-spread from local curve slope so theoretical 5km gap <= 2.8s (<= 3.0s!)
   const localSecPerKmPerVO2 = Math.max(
@@ -577,8 +578,11 @@ export function generateTournamentField(
     return Math.round((anchorVO2 + offset) * 10) / 10;
   };
 
-  // Assign tightly locked VO2max to Player + 1..2 Golden Bots
-  const goldenVO2Values: number[] = [sampleNearAnchor()];
+  // Assign tightly locked VO2max to Player + 1..4 Golden Bots
+  // In Quick Match Online, index 0 (Player) stays strictly locked to `anchorVO2 === forcedSharedVO2max`.
+  const goldenVO2Values: number[] = [
+    forcedSharedVO2max !== undefined ? anchorVO2 : sampleNearAnchor(),
+  ];
   for (let i = 0; i < goldenBots.length; i++) {
     goldenVO2Values.push(sampleNearAnchor());
   }
@@ -601,8 +605,17 @@ export function generateTournamentField(
       }
     }
     if ((maxPace - minPace) * 5.0 <= GOLDEN_CONTENDER_CONFIG.maxTheoretical5kGapSec) break;
-    // Nudge the faster or slower extreme 0.1 closer to anchor
-    if (Math.abs(goldenVO2Values[minIdx] - anchorVO2) >= Math.abs(goldenVO2Values[maxIdx] - anchorVO2)) {
+    // Never drift index 0 when `forcedSharedVO2max` is enforced across Quick Match players
+    const adjustIdx =
+      forcedSharedVO2max !== undefined && minIdx === 0
+        ? maxIdx
+        : forcedSharedVO2max !== undefined && maxIdx === 0
+          ? minIdx
+          : Math.abs(goldenVO2Values[minIdx] - anchorVO2) >=
+              Math.abs(goldenVO2Values[maxIdx] - anchorVO2)
+            ? minIdx
+            : maxIdx;
+    if (adjustIdx === minIdx) {
       goldenVO2Values[minIdx] = Math.round((goldenVO2Values[minIdx] - 0.1) * 10) / 10;
     } else {
       goldenVO2Values[maxIdx] = Math.round((goldenVO2Values[maxIdx] + 0.1) * 10) / 10;

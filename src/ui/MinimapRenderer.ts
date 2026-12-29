@@ -110,24 +110,42 @@ export class MinimapRenderer {
       ctx.fill();
     }
 
-    // 5. Runner Dots (Bot dots + prominent Player dot)
+    // 5. Runner Dots (Bot dots + distinct Remote Human dots + prominent Player dot)
     if (!previewOnly && bots) {
       // Perpendicular vector for tiny lateral lane spread on minimap
       const rad = (route.primaryHeadingDeg * Math.PI) / 180;
       const perpX = Math.cos(rad);
       const perpY = Math.sin(rad);
 
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
+      // First pass: Bot dots (subtle translucent white)
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.68)';
       for (let i = 0; i < bots.length; i++) {
         const b = bots[i];
-        if (b.isPlayer) continue;
+        if (b.isPlayer || b.isRemote) continue;
         route.getNormalizedPointAt(b.distanceM, this.ptScratch);
         const lat = (b.x / 5.4) * 2.2;
         const bx = cx + this.ptScratch.x * radius + perpX * lat;
         const by = cy - this.ptScratch.y * radius + perpY * lat;
         ctx.beginPath();
-        ctx.arc(bx, by, 1.9, 0, Math.PI * 2);
+        ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      // Second pass: Remote real human players (bright sky-blue with crisp light ring)
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < bots.length; i++) {
+        const b = bots[i];
+        if (!b.isRemote) continue;
+        route.getNormalizedPointAt(b.distanceM, this.ptScratch);
+        const lat = (b.x / 5.4) * 2.2;
+        const rx = cx + this.ptScratch.x * radius + perpX * lat;
+        const ry = cy - this.ptScratch.y * radius + perpY * lat;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
     }
 

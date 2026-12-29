@@ -1,27 +1,26 @@
-import { initializeApp, FirebaseApp } from 'firebase/app';
 import {
-  getDatabase,
   Database,
-  ref,
-  set,
-  onValue,
+  DatabaseReference,
+  get,
+  limitToFirst,
+  off,
   onDisconnect,
+  onValue,
+  orderByChild,
   push,
   query,
-  orderByChild,
-  limitToFirst,
-  get,
-  off,
-  DatabaseReference,
+  ref,
+  set,
 } from 'firebase/database';
-import { firebaseConfig, isFirebaseConfigured } from '../firebaseConfig';
 import { LeaderboardEntry, RemotePlayerData } from '../types';
+import { FirebaseService, firebaseService } from './FirebaseService';
 
 export class FirebaseSync {
-  private app: FirebaseApp | null = null;
+  private readonly service: FirebaseService;
   private db: Database | null = null;
   private roomRef: DatabaseReference | null = null;
   private playerRef: DatabaseReference | null = null;
+  private unsubscribeConn: (() => void) | null = null;
 
   public readonly playerId: string;
   public isOnline = false;
@@ -29,17 +28,15 @@ export class FirebaseSync {
 
   private lastPushMs = 0;
 
-  constructor() {
+  constructor(service: FirebaseService = firebaseService) {
+    this.service = service;
     this.playerId = `p_${Math.random().toString(36).slice(2, 10)}`;
-    if (isFirebaseConfigured()) {
-      try {
-        this.app = initializeApp(firebaseConfig);
-        this.db = getDatabase(this.app);
-        this.isOnline = true;
-      } catch (err) {
-        console.warn('[FirebaseSync] Không thể khởi tạo Firebase, chuyển sang Offline AI:', err);
-        this.isOnline = false;
-      }
+    this.db = this.service.getDatabase();
+
+    if (this.db) {
+      this.unsubscribeConn = this.service.checkConnection((connected) => {
+        this.isOnline = connected;
+      });
     }
   }
 
@@ -49,46 +46,50 @@ export class FirebaseSync {
     const safeRoom = roomId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'race-5k-open';
     this.leaveRoom();
 
-    this.roomRef = ref(this.db, `rooms/${safeRoom}/players`);
-    this.playerRef = ref(this.db, `rooms/${safeRoom}/players/${this.playerId}`);
+    try {
+      this.roomRef = ref(this.db, `rooms/${safeRoom}/players`);
+      this.playerRef = ref(this.db, `rooms/${safeRoom}/players/${this.playerId}`);
 
-    const initialData: RemotePlayerData = {
-      id: this.playerId,
-      name: playerName,
-      color,
-      distanceM: 0,
-      x: 0,
-      speedMps: 0,
-      finished: false,
-      finishTimeSec: null,
-      updatedAt: Date.now(),
-    };
+      const initialData: RemotePlayerData = {
+        id: this.playerId,
+        name: playerName,
+        color,
+        distanceM: 0,
+        x: 0,
+        speedMps: 0,
+        finished: false,
+        finishTimeSec: null,
+        updatedAt: Date.now(),
+      };
 
-    set(this.playerRef, initialData).catch(() => {
-      this.isOnline = false;
-    });
-    onDisconnect(this.playerRef).remove().catch(() => {});
-
-    onValue(
-      this.roomRef,
-      (snapshot) => {
-        const data = snapshot.val() as Record<string, RemotePlayerData> | null;
-        const now = Date.now();
-        const nextMap = new Map<string, RemotePlayerData>();
-        if (data) {
-          for (const [id, p] of Object.entries(data)) {
-            if (id === this.playerId) continue;
-            // Ignore stale players (> 25s inactive)
-            if (now - (p.updatedAt || 0) > 25000) continue;
-            nextMap.set(id, p);
-          }
-        }
-        this.remotePlayers = nextMap;
-      },
-      () => {
+      set(this.playerRef, initialData).catch(() => {
         this.isOnline = false;
-      }
-    );
+      });
+      onDisconnect(this.playerRef).remove().catch(() => {});
+
+      onValue(
+        this.roomRef,
+        (snapshot) => {
+          const data = snapshot.val() as Record<string, RemotePlayerData> | null;
+          const now = Date.now();
+          const nextMap = new Map<string, RemotePlayerData>();
+          if (data) {
+            for (const [id, p] of Object.entries(data)) {
+              if (id === this.playerId) continue;
+              // Ignore stale players (> 25s inactive)
+              if (now - (p.updatedAt || 0) > 25000) continue;
+              nextMap.set(id, p);
+            }
+          }
+          this.remotePlayers = nextMap;
+        },
+        () => {
+          this.isOnline = false;
+        }
+      );
+    } catch {
+      this.isOnline = false;
+    }
   }
 
   public pushPlayerState(state: Omit<RemotePlayerData, 'id' | 'updatedAt'>, force = false): void {
@@ -151,5 +152,13 @@ export class FirebaseSync {
       this.playerRef = null;
     }
     this.remotePlayers.clear();
+  }
+
+  public dispose(): void {
+    this.leaveRoom();
+    if (this.unsubscribeConn) {
+      this.unsubscribeConn();
+      this.unsubscribeConn = null;
+    }
   }
 }
